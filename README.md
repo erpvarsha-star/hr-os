@@ -114,6 +114,8 @@ Follow **Clean rebuild** at the top of this file (delete old tabs / scripts / tr
 
 Who does what: **HR** prepares and approves attendance, feeds and the first approval. **Accounts** gives the second approval, locks and releases emails. The **owner** only steps in for reopen, triggers and access.
 
+**Steps A-C below run on their own from month 2.** Once the owner runs **HR OS ▸ Setup ▸ Install monthly auto-prep trigger** (one-time), a trigger fires on day 2 of each month at 06:00 IST and does `Prepare month`, `Generate monthly attendance from daily`, and the four `Sync...` feed items for the month that just ended, then e-mails/Telegrams HR and the owner a readiness summary. It never approves, calculates, or locks anything - Steps D onward (attendance approval, marking feeds complete, Calculate draft, HR/Accounts approve, Lock) still need a human in the sheet. Run **HR OS ▸ Setup ▸ Run monthly auto-prep now** to do the same thing on demand. A Claude Code session with this repository open can run the `/monthly-payroll` skill to read the sheet's current status and tell you exactly which of the steps below are still outstanding and what to click next - it reads and reports only, it never clicks Calculate/Approve/Lock for you.
+
 The menu asks you to type the month as `YYYY-MM` (for example `2026-09`) and, where needed, the group exactly as `STAFF`, `PERMANENT_WORKER`, `CONSULTANT` or `PUNE_STAFF`.
 
 ### Step A - Prepare the month (HR)

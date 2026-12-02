@@ -33,6 +33,7 @@ function google() {
     newTrigger: (handler) => {
       const t = { handler }; const b = {};
       b.timeBased = () => b; b.everyDays = (n) => { t.every = n; return b; }; b.everyMinutes = (n) => { t.everyMinutes = n; return b; };
+      b.onMonthDay = (d) => { t.monthDay = d; return b; };
       b.atHour = (h) => { t.hour = h; return b; }; b.nearMinute = (m) => { t.minute = m; return b; };
       b.inTimezone = (z) => { t.tz = z; return b; }; b.forSpreadsheet = () => b; b.onFormSubmit = () => { t.event = 'FORM_SUBMIT'; return b; };
       b.create = () => { triggers.push(t); return t; };
@@ -339,6 +340,32 @@ test('removeReminderTriggers deletes only the four reminder/alert triggers (neve
   assert.deepEqual(w.g.triggers.map((t) => t.handler), ['PHASE1_V2', 'hrosOnFormSubmit']);
   w.user = HR;
   assert.throws(() => w.c.removeReminderTriggers(), /Owner only/);
+});
+
+test('installMonthlyAutoPrepTrigger: owner only, day 2 at 06:00 Asia/Kolkata, idempotent', () => {
+  const w = world({ user: HR });
+  assert.throws(() => w.c.installMonthlyAutoPrepTrigger(), /Owner only/);
+  w.user = OWNER;
+  const r = plain(w.c.installMonthlyAutoPrepTrigger());
+  assert.deepEqual(r, { created: true, day: 2, hour: 6, timezone: 'Asia/Kolkata' });
+  const mine = w.g.triggers.filter((t) => t.handler === 'monthlyAutoPrepRun');
+  assert.deepEqual(mine.map((t) => [t.monthDay, t.hour, t.tz]), [[2, 6, 'Asia/Kolkata']]);
+  const again = plain(w.c.installMonthlyAutoPrepTrigger());
+  assert.deepEqual(again, { created: false, message: 'Already installed.' });
+  assert.equal(w.g.triggers.filter((t) => t.handler === 'monthlyAutoPrepRun').length, 1);
+  assert.ok(audits(w).some((x) => x.Status === 'AUTOPREP_TRIGGER_INSTALL'));
+});
+
+test('removeMonthlyAutoPrepTrigger: owner only, removes only its own trigger', () => {
+  const w = world();
+  w.g.triggers.push({ handler: 'PHASE1_V2' });
+  w.c.installMonthlyAutoPrepTrigger();
+  assert.equal(w.g.triggers.length, 2);
+  const r = plain(w.c.removeMonthlyAutoPrepTrigger());
+  assert.deepEqual(r, { removed: true });
+  assert.deepEqual(w.g.triggers.map((t) => t.handler), ['PHASE1_V2']);
+  w.user = HR;
+  assert.throws(() => w.c.removeMonthlyAutoPrepTrigger(), /Owner only/);
 });
 
 test('installTriggers (form submit) ignores the reminder/alert triggers for its cap of 5, and still reports the true total', () => {
