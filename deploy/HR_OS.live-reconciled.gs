@@ -1,4 +1,4 @@
-var HROS_VERSION = '2026-12-03 reconciled-live+a4d0ca4';
+var HROS_VERSION = '2026-12-04 reconciled-live+autocalc';
 // VFL HR OS — combined Apps Script (generated from apps-script/*.gs; do not edit here)
 // ===== 00_Config.gs =====
 /**
@@ -10036,20 +10036,21 @@ function menuOpenRunPayroll() {
 // ===== 65_MonthlyAutoPrep.gs =====
 
 /**
- * 65_MonthlyAutoPrep.gs - unattended monthly data prep.
+ * 65_MonthlyAutoPrep.gs - unattended monthly data prep + draft calculation.
  *
  * Runs the mechanical, non-approval steps for the month that just ended: prepares the period, rolls the already
  * -collected daily attendance into the monthly register, and syncs OT / canteen / efficiency / leave from their
- * sources. Then checks readiness and e-mails/Telegrams HR + the owner a plain summary.
+ * sources. Then checks readiness, calculates a draft for every population that isn't already HR/Accounts-approved
+ * or locked, e-mails the draft (as a CSV) to HR + the owner, and sends a plain-text summary.
  *
- * It NEVER approves attendance, never calculates a draft, never HR/Accounts-approves, never locks a population.
- * Those stay a human action (from the HR OS menu, or the RUN_PAYROLL button panel) once someone has looked at the
- * numbers - this file only removes the clicking that has no judgement call in it (Month > Prepare month / Generate
- * monthly attendance / the four Sync... items), matching Setup > Install triggers / Install reminder triggers
- * already in this project.
+ * It NEVER approves attendance, never HR/Accounts-approves, never locks a population, and never recalculates a
+ * population that is already HR_APPROVED/ACCOUNTS_APPROVED (that would silently reset the approval - see
+ * calculateDraft's own doc comment). Those stay a human action (from the HR OS menu, or the RUN_PAYROLL button
+ * panel) once someone has looked at the numbers - this file only removes the clicking that has no judgement call
+ * in it, matching Setup > Install triggers / Install reminder triggers already in this project.
  */
 var MONTHLY_AUTOPREP_HANDLER = 'monthlyAutoPrepRun';
-var MONTHLY_AUTOPREP_DAY = 2;   // day of month the trigger fires on (the month just ended needs a couple of days
+var MONTHLY_AUTOPREP_DAY = 3;   // day of month the trigger fires on (the month just ended needs a couple of days
                                  // for the last daily-attendance submissions and OT/canteen/efficiency form answers)
 var MONTHLY_AUTOPREP_HOUR = 6;  // hour, in HROS_TZ, the trigger fires at
 
@@ -10069,7 +10070,8 @@ function autoPrep_step_(label, fn) {
 /**
  * The scheduled entry point (also runnable by hand: HR OS > Setup > Run monthly auto-prep now). Prepares the
  * month, generates attendance from the daily data, syncs the OT/canteen/efficiency/leave feeds, checks readiness,
- * and sends one summary message to HR + the owner. Approves and locks nothing.
+ * calculates a draft for every population that is safe to (re)calculate, e-mails the draft as a CSV to HR + the
+ * owner, and sends a plain-text summary. Approves and locks nothing, ever.
  */
 function monthlyAutoPrepRun() {
   var period = autoPrepTargetPeriod_(new Date());
@@ -10082,25 +10084,77 @@ function monthlyAutoPrepRun() {
   steps.push(autoPrep_step_('SYNC_LEAVE', function () { return syncLeaveFromSource(period); }));
   var readinessStep = autoPrep_step_('CHECK_READINESS', function () { return checkReadiness(period, null); });
   steps.push(readinessStep);
+  var calcStep = autoPrep_step_('CALCULATE_DRAFT', function () { return autoPrep_calculateSafePopulations_(period); });
+  steps.push(calcStep);
 
   audit('AUTOPREP_RUN', period, '', { ok: steps.filter(function (s) { return s.ok; }).length,
     failed: steps.filter(function (s) { return !s.ok; }).length });
 
-  var text = autoPrep_summaryText_(period, steps, readinessStep);
+  var text = autoPrep_summaryText_(period, steps, readinessStep, calcStep);
   var hr = notifyEmailList(getControl('HR_APPROVER_EMAIL', ''));
   var owner = notifyEmailList(getOwnerApproverEmail());
   var to = [];
   hr.concat(owner).forEach(function (e) { if (to.indexOf(e) < 0) to.push(e); });
-  notify_(to, 'HR OS: ' + period + ' monthly prep done - review before Calculate draft', text);
+  notify_(to, 'HR OS: ' + period + ' monthly prep done - review before HR approve', text);
+  if (calcStep.ok && calcStep.result.calculated.length) autoPrep_emailDraftCsv_(period, to);
 
   return { period: period, steps: steps };
 }
 
+/**
+ * Calculates a draft for every population that is PENDING/DRAFT/blank for `period` (never for one already
+ * HR_APPROVED, ACCOUNTS_APPROVED, or LOCKED - calculateDraft would silently reset an existing approval, which an
+ * unattended run must never do). Returns { calculated: [pop...], skipped: [{pop, status}...] }.
+ */
+function autoPrep_calculateSafePopulations_(period) {
+  var rows = readObjects(TABS.PAYROLL_PERIOD_CATEGORY).filter(function (r) { return normalizePeriod(r.PAYROLL_MONTH) === period; });
+  var statusOf = {};
+  rows.forEach(function (r) { statusOf[String(r.PAYROLL_CATEGORY).trim()] = String(r.STATUS || '').trim().toUpperCase(); });
+  var unsafe = [PERIOD_STATUS.HR_APPROVED, PERIOD_STATUS.ACCOUNTS_APPROVED, PERIOD_STATUS.LOCKED];
+  var calculated = [], skipped = [];
+  populationList().forEach(function (pop) {
+    var st = statusOf[pop] || '';
+    if (st === LEGACY_WORKING_DAYS_APPROVED) st = PERIOD_STATUS.PENDING;
+    if (unsafe.indexOf(st) >= 0) { skipped.push({ pop: pop, status: st || 'NONE' }); return; }
+    calculateDraft(period, pop);
+    calculated.push(pop);
+  });
+  return { calculated: calculated, skipped: skipped };
+}
+
+/** Builds a CSV of every PAYROLL_DRAFT row for `period` and e-mails it to `to`, clearly marked as a draft. */
+function autoPrep_emailDraftCsv_(period, to) {
+  var rows = readObjects(TABS.PAYROLL_DRAFT).filter(function (r) { return normalizePeriod(r.PERIOD) === period; });
+  var csv = [OUTPUT_COLUMNS.join(',')].concat(rows.map(function (r) {
+    return OUTPUT_COLUMNS.map(function (c) { return autoPrep_csvCell_(r[c]); }).join(',');
+  })).join('\n');
+  var blob = Utilities.newBlob(csv, 'text/csv', 'Payroll_Draft_' + period + '.csv');
+  notify_requireEmailQuota_();
+  MailApp.sendEmail({ to: to.join(','), subject: 'HR OS: ' + period + ' payroll DRAFT calculated - ' +
+    'review before HR approve', name: 'Varsha Forgings HR OS', attachments: [blob],
+    body: 'Attached is the calculated DRAFT for ' + period + ' (' + rows.length + ' row(s), all populations ' +
+      'that were safe to calculate - see the summary e-mail for any skipped).\n\n' +
+      'THIS IS A DRAFT, NOT A FINAL PAYROLL. Nothing has been HR-approved, Accounts-approved, or locked. ' +
+      'Review the numbers, then from the HR OS menu: HR approve -> Accounts approve -> Lock period.' });
+  audit('AUTOPREP_DRAFT_EMAILED', period, '', { to: to, rows: rows.length });
+}
+
+function autoPrep_csvCell_(v) {
+  var s = v == null ? '' : String(v);
+  return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+/** Fail-closed: skip the quota check only when the quota function is unavailable (older Apps Script shim in tests). */
+function notify_requireEmailQuota_() {
+  if (typeof MailApp === 'undefined' || !MailApp.getRemainingDailyQuota) return;
+  if (MailApp.getRemainingDailyQuota() < 1) throw new Error('No e-mail quota left today - draft CSV not sent');
+}
+
 /** Pure: builds the plain-text status message sent after a run. */
-function autoPrep_summaryText_(period, steps, readinessStep) {
+function autoPrep_summaryText_(period, steps, readinessStep, calcStep) {
   var lines = ['Monthly auto-prep for ' + period + ':'];
   steps.forEach(function (s) {
-    if (s === readinessStep) return; // reported separately below, with its own breakdown
+    if (s === readinessStep || s === calcStep) return; // reported separately below, with their own breakdown
     lines.push((s.ok ? 'OK  ' : 'FAIL') + ' ' + s.step + (s.ok ? '' : ': ' + s.error));
   });
   if (readinessStep.ok) {
@@ -10113,8 +10167,18 @@ function autoPrep_summaryText_(period, steps, readinessStep) {
   } else {
     lines.push('READINESS: could not run - ' + readinessStep.error);
   }
-  lines.push('Nothing was approved, calculated, or locked. Still needed from the HR OS menu or RUN_PAYROLL panel: ' +
-    'Approve attendance, Mark feed complete (per feed), Check readiness, Calculate draft, HR approve, Accounts approve, Lock period.');
+  if (calcStep.ok) {
+    var c = calcStep.result;
+    lines.push('CALCULATE_DRAFT: calculated ' + (c.calculated.length ? c.calculated.join(', ') : 'none'));
+    if (c.skipped.length) {
+      lines.push('  skipped (already past draft, left untouched): ' +
+        c.skipped.map(function (s) { return s.pop + ' (' + s.status + ')'; }).join(', '));
+    }
+  } else {
+    lines.push('CALCULATE_DRAFT: could not run - ' + calcStep.error);
+  }
+  lines.push('Nothing was approved or locked. Still needed from the HR OS menu: Approve attendance, ' +
+    'Mark feed complete (per feed), Check readiness (after any fix), HR approve, Accounts approve, Lock period.');
   return lines.join('\n');
 }
 

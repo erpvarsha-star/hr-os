@@ -26,7 +26,7 @@ Read `README.md` in this repo once per session if you haven't already — sectio
 ## What already runs on its own
 
 `apps-script/64_MonthlyAutoPrep.gs` (menu: **HR OS ▸ Setup ▸ Install monthly auto-prep trigger**, owner-only,
-one-time) installs a time-driven trigger that fires on day 2 of each month at 06:00 IST and, for the month that
+one-time) installs a time-driven trigger that fires on day 3 of each month at 06:00 IST and, for the month that
 just ended:
 
 1. `prepareMonth` - adds the period/feed rows if missing.
@@ -34,11 +34,17 @@ just ended:
    into the monthly register (`INPUT_ATTENDANCE`).
 3. `syncOtFromForm`, `syncCanteenFromForm`, `syncEfficiencyFromForm`, `syncLeaveFromSource` - pulls in the other
    form-based feeds.
-4. `checkReadiness` - and e-mails/Telegrams a plain summary to HR + the owner.
+4. `checkReadiness`.
+5. `calculateDraft`, for every population that is still PENDING/DRAFT/blank for the period - **never** for one
+   already `HR_APPROVED`, `ACCOUNTS_APPROVED`, or `LOCKED` (recalculating one of those resets the approval; the
+   automation skips it and reports the skip instead).
+6. E-mails the calculated draft as a CSV attachment to HR + the owner (clearly marked DRAFT - nothing approved or
+   locked), plus a plain-text summary of every step above.
 
-It **never** approves attendance, marks a feed complete, calculates a draft, HR/Accounts-approves, or locks
-anything - see "Hard rules". If that trigger isn't installed yet, or you need this month's data refreshed right
-now, the owner can run **HR OS ▸ Setup ▸ Run monthly auto-prep now** from the menu (same steps, on demand).
+It **never** approves attendance, marks a feed complete, HR/Accounts-approves, or locks anything - see
+"Hard rules" (calculating a draft is now automated; the approval/lock control points are not and never will be).
+If that trigger isn't installed yet, or you need this month's data refreshed right now, the owner can run
+**HR OS ▸ Setup ▸ Run monthly auto-prep now** from the menu (same steps, on demand).
 
 ## What this skill does when invoked
 
@@ -70,8 +76,10 @@ now, the owner can run **HR OS ▸ Setup ▸ Run monthly auto-prep now** from th
 
 - **Never call, simulate, or hand-write the effect of** `calculateDraft`, `hrApprove`, `accountsApprove`,
   `lockPeriod`, `approveAttendance`, or `markFeedComplete`. These are the system's control points; they happen only
-  when a named human clicks them in the Sheet UI, logged in as the right approver. There is no Apps Script
-  execution tool available to this session - don't go looking for a workaround (a different API, a webhook, editing
+  when a named human clicks them in the Sheet UI (logged in as the right approver for the approval/lock ones), or -
+  for `calculateDraft` only - the installed monthly auto-prep trigger, which skips any population already
+  HR_APPROVED/ACCOUNTS_APPROVED/LOCKED so it never resets an approval. There is no Apps Script execution tool
+  available to this session - don't go looking for a workaround (a different API, a webhook, editing
   the sheet's protection) to trigger them anyway.
 - **Never invent attendance numbers.** If `INPUT_ATTENDANCE` is missing data for the period and
   `generateMonthlyAttendance` hasn't been run (or has no `ATTENDANCE_DAILY` to roll up), say so and point at the

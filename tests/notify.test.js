@@ -342,14 +342,14 @@ test('removeReminderTriggers deletes only the four reminder/alert triggers (neve
   assert.throws(() => w.c.removeReminderTriggers(), /Owner only/);
 });
 
-test('installMonthlyAutoPrepTrigger: owner only, day 2 at 06:00 Asia/Kolkata, idempotent', () => {
+test('installMonthlyAutoPrepTrigger: owner only, day 3 at 06:00 Asia/Kolkata, idempotent', () => {
   const w = world({ user: HR });
   assert.throws(() => w.c.installMonthlyAutoPrepTrigger(), /Owner only/);
   w.user = OWNER;
   const r = plain(w.c.installMonthlyAutoPrepTrigger());
-  assert.deepEqual(r, { created: true, day: 2, hour: 6, timezone: 'Asia/Kolkata' });
+  assert.deepEqual(r, { created: true, day: 3, hour: 6, timezone: 'Asia/Kolkata' });
   const mine = w.g.triggers.filter((t) => t.handler === 'monthlyAutoPrepRun');
-  assert.deepEqual(mine.map((t) => [t.monthDay, t.hour, t.tz]), [[2, 6, 'Asia/Kolkata']]);
+  assert.deepEqual(mine.map((t) => [t.monthDay, t.hour, t.tz]), [[3, 6, 'Asia/Kolkata']]);
   const again = plain(w.c.installMonthlyAutoPrepTrigger());
   assert.deepEqual(again, { created: false, message: 'Already installed.' });
   assert.equal(w.g.triggers.filter((t) => t.handler === 'monthlyAutoPrepRun').length, 1);
