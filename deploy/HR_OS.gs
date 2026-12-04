@@ -1,4 +1,4 @@
-var HROS_VERSION = '2026-12-04 4bd5062';
+var HROS_VERSION = '2026-12-04 6516e93';
 // VFL HR OS — combined Apps Script (generated from apps-script/*.gs; do not edit here)
 
 // ===== 00_Config.gs =====
@@ -10168,6 +10168,7 @@ function monthlyAutoPrepRun() {
   steps.push(autoPrep_step_('SYNC_CANTEEN', function () { return syncCanteenFromForm(period); }));
   steps.push(autoPrep_step_('SYNC_EFFICIENCY', function () { return syncEfficiencyFromForm(period); }));
   steps.push(autoPrep_step_('SYNC_LEAVE', function () { return syncLeaveFromSource(period); }));
+  steps.push(autoPrep_step_('ENSURE_WORKING_DAYS', function () { return { filled: autoPrep_ensureWorkingDays_(period) }; }));
   var readinessStep = autoPrep_step_('CHECK_READINESS', function () { return checkReadiness(period, null); });
   steps.push(readinessStep);
   var calcStep = autoPrep_step_('CALCULATE_DRAFT', function () { return autoPrep_calculateSafePopulations_(period); });
