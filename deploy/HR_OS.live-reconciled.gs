@@ -10075,6 +10075,7 @@ function autoPrep_step_(label, fn) {
  */
 function monthlyAutoPrepRun() {
   var period = autoPrepTargetPeriod_(new Date());
+  autoPrep_ensureWorkingDays_(period); // fill blanks before any step runs
   var steps = [];
   steps.push(autoPrep_step_('PREPARE_MONTH', function () { return prepareMonth(period); }));
   steps.push(autoPrep_step_('GENERATE_ATTENDANCE', function () { return generateMonthlyAttendance(period); }));
@@ -10082,7 +10083,6 @@ function monthlyAutoPrepRun() {
   steps.push(autoPrep_step_('SYNC_CANTEEN', function () { return syncCanteenFromForm(period); }));
   steps.push(autoPrep_step_('SYNC_EFFICIENCY', function () { return syncEfficiencyFromForm(period); }));
   steps.push(autoPrep_step_('SYNC_LEAVE', function () { return syncLeaveFromSource(period); }));
-  steps.push(autoPrep_step_('ENSURE_WORKING_DAYS', function () { return { filled: autoPrep_ensureWorkingDays_(period) }; }));
   var readinessStep = autoPrep_step_('CHECK_READINESS', function () { return checkReadiness(period, null); });
   steps.push(readinessStep);
   var calcStep = autoPrep_step_('CALCULATE_DRAFT', function () { return autoPrep_calculateSafePopulations_(period); });
@@ -10108,7 +10108,6 @@ function monthlyAutoPrepRun() {
  * unattended run must never do). Returns { calculated: [pop...], skipped: [{pop, status}...] }.
  */
 function autoPrep_calculateSafePopulations_(period) {
-  autoPrep_ensureWorkingDays_(period); // fill blank WORKING_DAYS before calculateDraft needs them
   var rows = readObjects(TABS.PAYROLL_PERIOD_CATEGORY).filter(function (r) { return normalizePeriod(r.PAYROLL_MONTH) === period; });
   var statusOf = {};
   rows.forEach(function (r) { statusOf[String(r.PAYROLL_CATEGORY).trim()] = String(r.STATUS || '').trim().toUpperCase(); });
@@ -10125,44 +10124,14 @@ function autoPrep_calculateSafePopulations_(period) {
 }
 
 function autoPrep_ensureWorkingDays_(period) {
-  var catConfig = getSheet(TABS.PAYROLL_CATEGORY_CONFIG) ? readObjects(TABS.PAYROLL_CATEGORY_CONFIG) : [];
-  var siteOf = {};
-  catConfig.forEach(function (r) {
-    var code = String(r.CATEGORY_CODE || '').trim();
-    if (code) siteOf[code] = legacySite_(r.SITE);
-  });
-  POPULATION_LIST.forEach(function (pop) {
-    if (!siteOf[pop]) siteOf[pop] = pop === 'PUNE_STAFF' ? SITE_PUNE : SITE_VFL;
-  });
-  var holidays = getSheet(TABS.HOLIDAY_CALENDAR) ? readObjects(TABS.HOLIDAY_CALENDAR) : [];
   var allDates = enumerateDates(period);
-  var pStart = periodStart(period), pEnd = periodEnd(period);
-  var pcRows = readObjects(TABS.PAYROLL_PERIOD_CATEGORY);
+  var defaultWd = allDates.filter(function (d) { return weekdayOf(d) !== 'SUN'; }).length;
   var updates = [];
-  pcRows.forEach(function (r) {
+  readObjects(TABS.PAYROLL_PERIOD_CATEGORY).forEach(function (r) {
     if (normalizePeriod(r.PAYROLL_MONTH) !== period) return;
-    var pop = String(r.PAYROLL_CATEGORY || '').trim();
-    var wd = r.WORKING_DAYS == null ? '' : String(r.WORKING_DAYS).trim();
-    if (wd !== '' && !isNaN(Number(wd)) && Number(wd) > 0) return;
-    var site = siteOf[pop] || SITE_VFL;
-    var weeklyOff;
-    try { weeklyOff = getWeeklyOff(site); } catch (e) { weeklyOff = 'SUN'; }
-    var unpaidDates = {};
-    holidays.forEach(function (h) {
-      var hSite = String(h.SITE || '').trim().toUpperCase();
-      var paid  = String(h.PAID  || '').trim().toUpperCase();
-      if (paid === 'Y' || paid === 'YES') return;
-      var hDate = typeof h.DATE === 'string' ? h.DATE.slice(0, 10) : toIsoDate(h.DATE);
-      if (!hDate || hDate < pStart || hDate > pEnd) return;
-      if (hSite === site || hSite === 'ALL' || hSite === '') unpaidDates[hDate] = true;
-    });
-    var count = 0;
-    allDates.forEach(function (d) {
-      if (weekdayOf(d) === weeklyOff) return;
-      if (unpaidDates[d]) return;
-      count++;
-    });
-    updates.push({ row: r._row, values: { WORKING_DAYS: count } });
+    var wd = Number(r.WORKING_DAYS);
+    if (wd > 0) return;
+    updates.push({ row: r._row, values: { WORKING_DAYS: defaultWd } });
   });
   if (updates.length) updateRows(TABS.PAYROLL_PERIOD_CATEGORY, updates);
   return updates.length;

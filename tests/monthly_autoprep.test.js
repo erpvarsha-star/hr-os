@@ -74,31 +74,14 @@ test('autoPrep_calculateSafePopulations_: calculates PENDING/DRAFT/blank populat
     [{ pop: 'CONSULTANT', status: 'HR_APPROVED' }, { pop: 'PUNE_STAFF', status: 'LOCKED' }]);
 });
 
-test('autoPrep_ensureWorkingDays_: auto-computes WORKING_DAYS from weekly-off and unpaid holidays; leaves already-set values alone', () => {
+test('autoPrep_ensureWorkingDays_: auto-computes WORKING_DAYS as non-Sunday days; leaves already-set values alone', () => {
   const { c, put } = makeEnv();
-  const period = '2026-11'; // 30 days; Sundays = 1,8,15,22,29 (5 total)
+  const period = '2026-11'; // 30 days; Sundays = 1,8,15,22,29 (5 total) → 25 non-Sunday days
   put('PAYROLL_PERIOD_CATEGORY', ['PAYROLL_MONTH', 'PAYROLL_CATEGORY', 'WORKING_DAYS', 'STATUS'], [
     { PAYROLL_MONTH: period, PAYROLL_CATEGORY: 'STAFF',            WORKING_DAYS: '',  STATUS: 'PENDING' },
     { PAYROLL_MONTH: period, PAYROLL_CATEGORY: 'PERMANENT_WORKER', WORKING_DAYS: 24,  STATUS: 'PENDING' }, // already set
     { PAYROLL_MONTH: period, PAYROLL_CATEGORY: 'CONSULTANT',       WORKING_DAYS: '',  STATUS: 'PENDING' },
     { PAYROLL_MONTH: period, PAYROLL_CATEGORY: 'PUNE_STAFF',       WORKING_DAYS: '',  STATUS: 'PENDING' },
-  ]);
-  // VFL weekly off = SUN, PUNE weekly off = SUN (same for simplicity)
-  put('PAYROLL_CONTROL', ['KEY', 'VALUE'], [
-    { KEY: 'VFL_WEEKLY_OFF',  VALUE: 'SUN' },
-    { KEY: 'PUNE_WEEKLY_OFF', VALUE: 'SUN' },
-  ]);
-  // One UNPAID holiday for VFL on 2026-11-10 (Mon); one PAID holiday on 2026-11-05 (Thu) - paid should NOT reduce WD
-  put('HOLIDAY_CALENDAR', ['DATE', 'SITE', 'HOLIDAY_NAME', 'PAID'], [
-    { DATE: '2026-11-10', SITE: 'VFL',  HOLIDAY_NAME: 'Factory Day',   PAID: 'N' },
-    { DATE: '2026-11-05', SITE: 'VFL',  HOLIDAY_NAME: 'Company Hol',   PAID: 'Y' },
-    { DATE: '2026-11-14', SITE: 'ALL',  HOLIDAY_NAME: 'Govt Holiday',  PAID: 'N' }, // ALL-site, should affect VFL+PUNE
-  ]);
-  put('PAYROLL_CATEGORY_CONFIG', ['CATEGORY_CODE', 'SITE', 'ACTIVE'], [
-    { CATEGORY_CODE: 'STAFF',            SITE: 'VFL',  ACTIVE: 'Y' },
-    { CATEGORY_CODE: 'PERMANENT_WORKER', SITE: 'VFL',  ACTIVE: 'Y' },
-    { CATEGORY_CODE: 'CONSULTANT',       SITE: 'VFL',  ACTIVE: 'Y' },
-    { CATEGORY_CODE: 'PUNE_STAFF',       SITE: 'PUNE', ACTIVE: 'Y' },
   ]);
 
   const written = c.autoPrep_ensureWorkingDays_(period);
@@ -107,12 +90,11 @@ test('autoPrep_ensureWorkingDays_: auto-computes WORKING_DAYS from weekly-off an
   const rows = plain(c.readObjects('PAYROLL_PERIOD_CATEGORY')).filter(r => r.PAYROLL_MONTH === period);
   const wd = Object.fromEntries(rows.map(r => [r.PAYROLL_CATEGORY, r.WORKING_DAYS]));
 
-  // Nov 2026: 30 days - 5 Sundays = 25; - 1 unpaid VFL holiday (Nov 10) - 1 ALL-site unpaid (Nov 14) = 23
-  assert.equal(Number(wd.STAFF), 23, 'STAFF: 25 days - 2 unpaid holidays');
+  // Nov 2026: 30 days - 5 Sundays = 25; HR corrects for holidays after the fact
+  assert.equal(Number(wd.STAFF),            25, 'STAFF: 25 non-Sunday days');
   assert.equal(Number(wd.PERMANENT_WORKER), 24, 'PERMANENT_WORKER: untouched (already set)');
-  assert.equal(Number(wd.CONSULTANT), 23, 'CONSULTANT: same as STAFF (VFL site)');
-  // PUNE: 25 - 1 ALL-site unpaid (Nov 14; VFL-specific Nov 10 excluded) = 24
-  assert.equal(Number(wd.PUNE_STAFF), 24, 'PUNE_STAFF: 25 days - 1 ALL-site unpaid holiday');
+  assert.equal(Number(wd.CONSULTANT),       25, 'CONSULTANT: 25 non-Sunday days');
+  assert.equal(Number(wd.PUNE_STAFF),       25, 'PUNE_STAFF: 25 non-Sunday days');
 });
 
 test('autoPrep_ensureWorkingDays_: returns 0 and writes nothing when all populations already have positive WORKING_DAYS', () => {
