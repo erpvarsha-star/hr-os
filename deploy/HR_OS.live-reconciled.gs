@@ -10107,6 +10107,7 @@ function monthlyAutoPrepRun() {
  * unattended run must never do). Returns { calculated: [pop...], skipped: [{pop, status}...] }.
  */
 function autoPrep_calculateSafePopulations_(period) {
+  autoPrep_ensureWorkingDays_(period); // fill blank WORKING_DAYS before calculateDraft needs them
   var rows = readObjects(TABS.PAYROLL_PERIOD_CATEGORY).filter(function (r) { return normalizePeriod(r.PAYROLL_MONTH) === period; });
   var statusOf = {};
   rows.forEach(function (r) { statusOf[String(r.PAYROLL_CATEGORY).trim()] = String(r.STATUS || '').trim().toUpperCase(); });
@@ -10120,6 +10121,50 @@ function autoPrep_calculateSafePopulations_(period) {
     calculated.push(pop);
   });
   return { calculated: calculated, skipped: skipped };
+}
+
+function autoPrep_ensureWorkingDays_(period) {
+  var catConfig = getSheet(TABS.PAYROLL_CATEGORY_CONFIG) ? readObjects(TABS.PAYROLL_CATEGORY_CONFIG) : [];
+  var siteOf = {};
+  catConfig.forEach(function (r) {
+    var code = String(r.CATEGORY_CODE || '').trim();
+    if (code) siteOf[code] = legacySite_(r.SITE);
+  });
+  POPULATION_LIST.forEach(function (pop) {
+    if (!siteOf[pop]) siteOf[pop] = pop === 'PUNE_STAFF' ? SITE_PUNE : SITE_VFL;
+  });
+  var holidays = getSheet(TABS.HOLIDAY_CALENDAR) ? readObjects(TABS.HOLIDAY_CALENDAR) : [];
+  var allDates = enumerateDates(period);
+  var pStart = periodStart(period), pEnd = periodEnd(period);
+  var pcRows = readObjects(TABS.PAYROLL_PERIOD_CATEGORY);
+  var updates = [];
+  pcRows.forEach(function (r) {
+    if (normalizePeriod(r.PAYROLL_MONTH) !== period) return;
+    var pop = String(r.PAYROLL_CATEGORY || '').trim();
+    var wd = r.WORKING_DAYS == null ? '' : String(r.WORKING_DAYS).trim();
+    if (wd !== '' && !isNaN(Number(wd)) && Number(wd) > 0) return;
+    var site = siteOf[pop] || SITE_VFL;
+    var weeklyOff;
+    try { weeklyOff = getWeeklyOff(site); } catch (e) { weeklyOff = 'SUN'; }
+    var unpaidDates = {};
+    holidays.forEach(function (h) {
+      var hSite = String(h.SITE || '').trim().toUpperCase();
+      var paid  = String(h.PAID  || '').trim().toUpperCase();
+      if (paid === 'Y' || paid === 'YES') return;
+      var hDate = typeof h.DATE === 'string' ? h.DATE.slice(0, 10) : toIsoDate(h.DATE);
+      if (!hDate || hDate < pStart || hDate > pEnd) return;
+      if (hSite === site || hSite === 'ALL' || hSite === '') unpaidDates[hDate] = true;
+    });
+    var count = 0;
+    allDates.forEach(function (d) {
+      if (weekdayOf(d) === weeklyOff) return;
+      if (unpaidDates[d]) return;
+      count++;
+    });
+    updates.push({ row: r._row, values: { WORKING_DAYS: count } });
+  });
+  if (updates.length) updateRows(TABS.PAYROLL_PERIOD_CATEGORY, updates);
+  return updates.length;
 }
 
 /** Builds a CSV of every PAYROLL_DRAFT row for `period` and e-mails it to `to`, clearly marked as a draft. */
