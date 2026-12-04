@@ -74,9 +74,21 @@ test('autoPrep_calculateSafePopulations_: calculates PENDING/DRAFT/blank populat
     [{ pop: 'CONSULTANT', status: 'HR_APPROVED' }, { pop: 'PUNE_STAFF', status: 'LOCKED' }]);
 });
 
-test('autoPrep_ensureWorkingDays_: auto-computes WORKING_DAYS as non-Sunday days; leaves already-set values alone', () => {
+test('autoPrep_ensureWorkingDays_: counts distinct ATTENDANCE_DAILY dates for the period; leaves already-set values alone', () => {
   const { c, put } = makeEnv();
-  const period = '2026-11'; // 30 days; Sundays = 1,8,15,22,29 (5 total) → 25 non-Sunday days
+  const period = '2026-11';
+  // HR submitted attendance for 23 distinct days in Nov 2026 (factory working days)
+  const attendanceDates = [
+    '2026-11-02','2026-11-03','2026-11-04','2026-11-05','2026-11-06','2026-11-07',
+    '2026-11-09','2026-11-10','2026-11-11','2026-11-12','2026-11-13','2026-11-14',
+    '2026-11-16','2026-11-17','2026-11-18','2026-11-19','2026-11-20','2026-11-21',
+    '2026-11-23','2026-11-24','2026-11-25','2026-11-26','2026-11-27',
+  ];
+  const dailyRows = attendanceDates.flatMap(d => [
+    { DATE: d, EMP_ID: 'EMP01', CODE: 'P', STATUS: 'VALID' },
+    { DATE: d, EMP_ID: 'EMP02', CODE: 'P', STATUS: 'VALID' },
+  ]);
+  put('ATTENDANCE_DAILY', ['DATE', 'EMP_ID', 'CODE', 'STATUS'], dailyRows);
   put('PAYROLL_PERIOD_CATEGORY', ['PAYROLL_MONTH', 'PAYROLL_CATEGORY', 'WORKING_DAYS', 'STATUS'], [
     { PAYROLL_MONTH: period, PAYROLL_CATEGORY: 'STAFF',            WORKING_DAYS: '',  STATUS: 'PENDING' },
     { PAYROLL_MONTH: period, PAYROLL_CATEGORY: 'PERMANENT_WORKER', WORKING_DAYS: 24,  STATUS: 'PENDING' }, // already set
@@ -90,20 +102,23 @@ test('autoPrep_ensureWorkingDays_: auto-computes WORKING_DAYS as non-Sunday days
   const rows = plain(c.readObjects('PAYROLL_PERIOD_CATEGORY')).filter(r => r.PAYROLL_MONTH === period);
   const wd = Object.fromEntries(rows.map(r => [r.PAYROLL_CATEGORY, r.WORKING_DAYS]));
 
-  // Nov 2026: 30 days - 5 Sundays = 25; HR corrects for holidays after the fact
-  assert.equal(Number(wd.STAFF),            25, 'STAFF: 25 non-Sunday days');
+  // 23 distinct dates in ATTENDANCE_DAILY = 23 working days (what HR actually entered)
+  assert.equal(Number(wd.STAFF),            23, 'STAFF: 23 days from form data');
   assert.equal(Number(wd.PERMANENT_WORKER), 24, 'PERMANENT_WORKER: untouched (already set)');
-  assert.equal(Number(wd.CONSULTANT),       25, 'CONSULTANT: 25 non-Sunday days');
-  assert.equal(Number(wd.PUNE_STAFF),       25, 'PUNE_STAFF: 25 non-Sunday days');
+  assert.equal(Number(wd.CONSULTANT),       23, 'CONSULTANT: 23 days from form data');
+  assert.equal(Number(wd.PUNE_STAFF),       23, 'PUNE_STAFF: 23 days from form data');
 });
 
 test('autoPrep_ensureWorkingDays_: returns 0 and writes nothing when all populations already have positive WORKING_DAYS', () => {
   const { c, put } = makeEnv();
   const period = '2026-11';
+  put('ATTENDANCE_DAILY', ['DATE', 'EMP_ID', 'CODE', 'STATUS'], [
+    { DATE: '2026-11-03', EMP_ID: 'EMP01', CODE: 'P', STATUS: 'VALID' },
+    { DATE: '2026-11-04', EMP_ID: 'EMP01', CODE: 'P', STATUS: 'VALID' },
+  ]);
   put('PAYROLL_PERIOD_CATEGORY', ['PAYROLL_MONTH', 'PAYROLL_CATEGORY', 'WORKING_DAYS', 'STATUS'], [
     { PAYROLL_MONTH: period, PAYROLL_CATEGORY: 'STAFF', WORKING_DAYS: 25, STATUS: 'PENDING' },
   ]);
-  put('PAYROLL_CONTROL', ['KEY', 'VALUE'], [{ KEY: 'VFL_WEEKLY_OFF', VALUE: 'SUN' }]);
   assert.equal(c.autoPrep_ensureWorkingDays_(period), 0);
 });
 

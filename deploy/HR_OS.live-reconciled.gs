@@ -10092,6 +10092,8 @@ function monthlyAutoPrepRun() {
     failed: steps.filter(function (s) { return !s.ok; }).length });
 
   var text = autoPrep_summaryText_(period, steps, readinessStep, calcStep);
+  var sheetUrl = SpreadsheetApp.getActiveSpreadsheet().getUrl();
+  text = text + '\n\nOpen HR OS sheet to review: ' + sheetUrl;
   var hr = notifyEmailList(getControl('HR_APPROVER_EMAIL', ''));
   var owner = notifyEmailList(getOwnerApproverEmail());
   var to = [];
@@ -10124,8 +10126,13 @@ function autoPrep_calculateSafePopulations_(period) {
 }
 
 function autoPrep_ensureWorkingDays_(period) {
-  var allDates = enumerateDates(period);
-  var defaultWd = allDates.filter(function (d) { return weekdayOf(d) !== 'SUN'; }).length;
+  var dates = {};
+  readObjects(TABS.ATTENDANCE_DAILY).forEach(function (r) {
+    var d = toIsoDate(r.DATE);
+    if (d.slice(0, 7) === period) dates[d] = true;
+  });
+  var defaultWd = Object.keys(dates).length;
+  if (!defaultWd) return 0; // no attendance data entered yet
   var updates = [];
   readObjects(TABS.PAYROLL_PERIOD_CATEGORY).forEach(function (r) {
     if (normalizePeriod(r.PAYROLL_MONTH) !== period) return;
@@ -10144,13 +10151,16 @@ function autoPrep_emailDraftCsv_(period, to) {
     return OUTPUT_COLUMNS.map(function (c) { return autoPrep_csvCell_(r[c]); }).join(',');
   })).join('\n');
   var blob = Utilities.newBlob(csv, 'text/csv', 'Payroll_Draft_' + period + '.csv');
+  var draftSheet = getSheet(TABS.PAYROLL_DRAFT);
+  var sheetUrl = SpreadsheetApp.getActiveSpreadsheet().getUrl() +
+    (draftSheet ? '#gid=' + draftSheet.getSheetId() : '');
   notify_requireEmailQuota_();
   MailApp.sendEmail({ to: to.join(','), subject: 'HR OS: ' + period + ' payroll DRAFT calculated - ' +
     'review before HR approve', name: 'Varsha Forgings HR OS', attachments: [blob],
-    body: 'Attached is the calculated DRAFT for ' + period + ' (' + rows.length + ' row(s), all populations ' +
-      'that were safe to calculate - see the summary e-mail for any skipped).\n\n' +
+    body: 'Attached is the calculated DRAFT for ' + period + ' (' + rows.length + ' row(s)).\n\n' +
+      'Review in the HR OS sheet (PAYROLL_DRAFT tab): ' + sheetUrl + '\n\n' +
       'THIS IS A DRAFT, NOT A FINAL PAYROLL. Nothing has been HR-approved, Accounts-approved, or locked. ' +
-      'Review the numbers, then from the HR OS menu: HR approve -> Accounts approve -> Lock period.' });
+      'Review the numbers, make corrections if needed, then from the HR OS menu: HR approve -> Accounts approve -> Lock period.' });
   audit('AUTOPREP_DRAFT_EMAILED', period, '', { to: to, rows: rows.length });
 }
 
