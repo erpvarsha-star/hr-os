@@ -122,10 +122,12 @@ test('autoPrep_ensureWorkingDays_: returns 0 and writes nothing when all populat
   assert.equal(c.autoPrep_ensureWorkingDays_(period), 0);
 });
 
-test('monthlyAutoPrepRun and the three menu wrappers exist as plain functions (callable by a time-driven trigger or the menu)', () => {
+test('monthlyAutoPrepRun, monthlyAutoPrepCalcRun and the menu wrappers exist as plain functions (callable by a time-driven trigger or the menu)', () => {
   const { c } = makeEnv();
-  ['monthlyAutoPrepRun', 'installMonthlyAutoPrepTrigger', 'removeMonthlyAutoPrepTrigger',
-    'menuInstallMonthlyAutoPrep', 'menuRemoveMonthlyAutoPrep', 'menuRunMonthlyAutoPrepNow'].forEach((name) => {
+  ['monthlyAutoPrepRun', 'monthlyAutoPrepCalcRun',
+    'installMonthlyAutoPrepTrigger', 'removeMonthlyAutoPrepTrigger',
+    'menuInstallMonthlyAutoPrep', 'menuRemoveMonthlyAutoPrep',
+    'menuRunMonthlyAutoPrepNow', 'menuRunMonthlyAutoPrepCalcNow'].forEach((name) => {
     assert.equal(typeof c[name], 'function', name);
   });
 });

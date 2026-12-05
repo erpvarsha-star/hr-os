@@ -1,4 +1,4 @@
-var HROS_VERSION = '2026-12-04 631b3cc';
+var HROS_VERSION = '2026-12-05 1e407ed';
 // VFL HR OS — combined Apps Script (generated from apps-script/*.gs; do not edit here)
 
 // ===== 00_Config.gs =====
@@ -10136,9 +10136,11 @@ function onEdit(e) {
  * clicking that has no judgement call in it, matching Setup > Install triggers already in this project.
  */
 var MONTHLY_AUTOPREP_HANDLER = 'monthlyAutoPrepRun';
+var MONTHLY_AUTOPREP_CALC_HANDLER = 'monthlyAutoPrepCalcRun';
 var MONTHLY_AUTOPREP_DAY = 3;   // day of month the trigger fires on (the month just ended needs a couple of days
                                  // for the last daily-attendance submissions and OT/canteen/efficiency form answers)
-var MONTHLY_AUTOPREP_HOUR = 6;  // hour, in HROS_TZ, the trigger fires at
+var MONTHLY_AUTOPREP_HOUR = 6;  // hour the PREP trigger fires at (steps 1-7: prepare, attendance, syncs, readiness)
+var MONTHLY_AUTOPREP_CALC_HOUR = 7; // hour the CALC trigger fires at (step 8: calculate draft + email)
 
 /** Pure: the period (YYYY-MM) auto-prep targets when run on date `now` - the calendar month before it. */
 function autoPrepTargetPeriod_(now) {
@@ -10154,14 +10156,14 @@ function autoPrep_step_(label, fn) {
 }
 
 /**
- * The scheduled entry point (also runnable by hand: HR OS > Setup > Run monthly auto-prep now). Prepares the
- * month, generates attendance from the daily data, syncs the OT/canteen/efficiency/leave feeds, checks readiness,
- * calculates a draft for every population that is safe to (re)calculate, e-mails the draft as a CSV to HR + the
- * owner, and sends a plain-text summary. Approves and locks nothing, ever.
+ * Phase-1 trigger entry point (Day 3, 6am): prepares the period, rolls attendance, syncs all feeds, checks
+ * readiness. Does NOT calculate the draft - that runs 1 hour later in monthlyAutoPrepCalcRun to stay within
+ * Apps Script's 6-minute execution limit. Approves and locks nothing, ever.
  */
 function monthlyAutoPrepRun() {
   var period = autoPrepTargetPeriod_(new Date());
   autoPrep_ensureWorkingDays_(period); // fill blanks before any step runs
+  SpreadsheetApp.flush();              // commit working-days write so CHECK_READINESS reads the new value
   var steps = [];
   steps.push(autoPrep_step_('PREPARE_MONTH', function () { return prepareMonth(period); }));
   steps.push(autoPrep_step_('GENERATE_ATTENDANCE', function () { return generateMonthlyAttendance(period); }));
@@ -10171,23 +10173,46 @@ function monthlyAutoPrepRun() {
   steps.push(autoPrep_step_('SYNC_LEAVE', function () { return syncLeaveFromSource(period); }));
   var readinessStep = autoPrep_step_('CHECK_READINESS', function () { return checkReadiness(period, null); });
   steps.push(readinessStep);
-  var calcStep = autoPrep_step_('CALCULATE_DRAFT', function () { return autoPrep_calculateSafePopulations_(period); });
-  steps.push(calcStep);
 
   audit('AUTOPREP_RUN', period, '', { ok: steps.filter(function (s) { return s.ok; }).length,
     failed: steps.filter(function (s) { return !s.ok; }).length });
 
-  var text = autoPrep_summaryText_(period, steps, readinessStep, calcStep);
+  var text = autoPrep_summaryText_(period, steps, readinessStep, null);
+  var sheetUrl = SpreadsheetApp.getActiveSpreadsheet().getUrl();
+  text = text + '\n\nDraft calculation will follow in ~1 hour. Open HR OS sheet to review: ' + sheetUrl;
+  var hr = notifyEmailList(getControl('HR_APPROVER_EMAIL', ''));
+  var owner = notifyEmailList(getOwnerApproverEmail());
+  var to = [];
+  hr.concat(owner).forEach(function (e) { if (to.indexOf(e) < 0) to.push(e); });
+  notify_(to, 'HR OS: ' + period + ' monthly prep done - draft calculation running next', text);
+
+  return { period: period, steps: steps };
+}
+
+/**
+ * Phase-2 trigger entry point (Day 3, 7am): calculates the payroll draft for all safe populations and e-mails
+ * the draft CSV to HR + owner. Runs 1 hour after monthlyAutoPrepRun to stay within Apps Script's execution limit.
+ */
+function monthlyAutoPrepCalcRun() {
+  var period = autoPrepTargetPeriod_(new Date());
+  autoPrep_ensureWorkingDays_(period); // safety net: fill any blanks PREPARE_MONTH may have created
+  SpreadsheetApp.flush();
+  var calcStep = autoPrep_step_('CALCULATE_DRAFT', function () { return autoPrep_calculateSafePopulations_(period); });
+  var readinessStep = autoPrep_step_('CHECK_READINESS', function () { return checkReadiness(period, null); });
+
+  audit('AUTOPREP_CALC_RUN', period, '', { calcOk: calcStep.ok });
+
+  var text = autoPrep_summaryText_(period, [calcStep], readinessStep, calcStep);
   var sheetUrl = SpreadsheetApp.getActiveSpreadsheet().getUrl();
   text = text + '\n\nOpen HR OS sheet to review: ' + sheetUrl;
   var hr = notifyEmailList(getControl('HR_APPROVER_EMAIL', ''));
   var owner = notifyEmailList(getOwnerApproverEmail());
   var to = [];
   hr.concat(owner).forEach(function (e) { if (to.indexOf(e) < 0) to.push(e); });
-  notify_(to, 'HR OS: ' + period + ' monthly prep done - review before HR approve', text);
+  notify_(to, 'HR OS: ' + period + ' payroll DRAFT calculated - review before HR approve', text);
   if (calcStep.ok && calcStep.result.calculated.length) autoPrep_emailDraftCsv_(period, to);
 
-  return { period: period, steps: steps };
+  return { period: period, calcStep: calcStep };
 }
 
 /**
@@ -10301,25 +10326,35 @@ function autoPrep_summaryText_(period, steps, readinessStep, calcStep) {
 
 // ---------------------------------------------------------------- install / remove (owner only, explicit menu action)
 
-/** Installs the monthly time-driven trigger. Owner only, matching installReminderTriggers. Idempotent. */
+/** Installs both monthly triggers (prep at 6am, calc at 7am). Owner only. Idempotent. */
 function installMonthlyAutoPrepTrigger() {
   notify_requireOwner_();
-  var already = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === MONTHLY_AUTOPREP_HANDLER; });
-  if (already) return { created: false, message: 'Already installed.' };
-  ScriptApp.newTrigger(MONTHLY_AUTOPREP_HANDLER).timeBased().onMonthDay(MONTHLY_AUTOPREP_DAY)
-    .atHour(MONTHLY_AUTOPREP_HOUR).inTimezone(HROS_TZ).create();
-  var res = { created: true, day: MONTHLY_AUTOPREP_DAY, hour: MONTHLY_AUTOPREP_HOUR, timezone: HROS_TZ };
+  var existing = ScriptApp.getProjectTriggers().map(function (t) { return t.getHandlerFunction(); });
+  var createdPrep = false, createdCalc = false;
+  if (existing.indexOf(MONTHLY_AUTOPREP_HANDLER) < 0) {
+    ScriptApp.newTrigger(MONTHLY_AUTOPREP_HANDLER).timeBased().onMonthDay(MONTHLY_AUTOPREP_DAY)
+      .atHour(MONTHLY_AUTOPREP_HOUR).inTimezone(HROS_TZ).create();
+    createdPrep = true;
+  }
+  if (existing.indexOf(MONTHLY_AUTOPREP_CALC_HANDLER) < 0) {
+    ScriptApp.newTrigger(MONTHLY_AUTOPREP_CALC_HANDLER).timeBased().onMonthDay(MONTHLY_AUTOPREP_DAY)
+      .atHour(MONTHLY_AUTOPREP_CALC_HOUR).inTimezone(HROS_TZ).create();
+    createdCalc = true;
+  }
+  var res = { createdPrep: createdPrep, createdCalc: createdCalc,
+    day: MONTHLY_AUTOPREP_DAY, prepHour: MONTHLY_AUTOPREP_HOUR, calcHour: MONTHLY_AUTOPREP_CALC_HOUR, timezone: HROS_TZ };
   audit('AUTOPREP_TRIGGER_INSTALL', '', '', res);
   return res;
 }
 
 function removeMonthlyAutoPrepTrigger() {
   notify_requireOwner_();
-  var removed = false;
+  var removed = 0;
   ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() !== MONTHLY_AUTOPREP_HANDLER) return;
+    var h = t.getHandlerFunction();
+    if (h !== MONTHLY_AUTOPREP_HANDLER && h !== MONTHLY_AUTOPREP_CALC_HANDLER) return;
     ScriptApp.deleteTrigger(t);
-    removed = true;
+    removed++;
   });
   audit('AUTOPREP_TRIGGER_REMOVE', '', '', { removed: removed });
   return { removed: removed };
@@ -10328,6 +10363,7 @@ function removeMonthlyAutoPrepTrigger() {
 function menuInstallMonthlyAutoPrep() { run_('Install monthly auto-prep trigger', installMonthlyAutoPrepTrigger); }
 function menuRemoveMonthlyAutoPrep() { run_('Remove monthly auto-prep trigger', removeMonthlyAutoPrepTrigger); }
 function menuRunMonthlyAutoPrepNow() { run_('Run monthly auto-prep now', monthlyAutoPrepRun); }
+function menuRunMonthlyAutoPrepCalcNow() { run_('Run monthly auto-prep: calculate draft now', monthlyAutoPrepCalcRun); }
 
 // ===== 90_Menu.gs =====
 /**

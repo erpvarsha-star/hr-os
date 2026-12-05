@@ -342,28 +342,31 @@ test('removeReminderTriggers deletes only the four reminder/alert triggers (neve
   assert.throws(() => w.c.removeReminderTriggers(), /Owner only/);
 });
 
-test('installMonthlyAutoPrepTrigger: owner only, day 3 at 06:00 Asia/Kolkata, idempotent', () => {
+test('installMonthlyAutoPrepTrigger: owner only, installs prep (6am) and calc (7am) triggers on day 3, idempotent', () => {
   const w = world({ user: HR });
   assert.throws(() => w.c.installMonthlyAutoPrepTrigger(), /Owner only/);
   w.user = OWNER;
   const r = plain(w.c.installMonthlyAutoPrepTrigger());
-  assert.deepEqual(r, { created: true, day: 3, hour: 6, timezone: 'Asia/Kolkata' });
-  const mine = w.g.triggers.filter((t) => t.handler === 'monthlyAutoPrepRun');
-  assert.deepEqual(mine.map((t) => [t.monthDay, t.hour, t.tz]), [[3, 6, 'Asia/Kolkata']]);
+  assert.deepEqual(r, { createdPrep: true, createdCalc: true, day: 3, prepHour: 6, calcHour: 7, timezone: 'Asia/Kolkata' });
+  const prep = w.g.triggers.filter((t) => t.handler === 'monthlyAutoPrepRun');
+  const calc = w.g.triggers.filter((t) => t.handler === 'monthlyAutoPrepCalcRun');
+  assert.deepEqual(prep.map((t) => [t.monthDay, t.hour, t.tz]), [[3, 6, 'Asia/Kolkata']]);
+  assert.deepEqual(calc.map((t) => [t.monthDay, t.hour, t.tz]), [[3, 7, 'Asia/Kolkata']]);
   const again = plain(w.c.installMonthlyAutoPrepTrigger());
-  assert.deepEqual(again, { created: false, message: 'Already installed.' });
+  assert.deepEqual(again, { createdPrep: false, createdCalc: false, day: 3, prepHour: 6, calcHour: 7, timezone: 'Asia/Kolkata' });
   assert.equal(w.g.triggers.filter((t) => t.handler === 'monthlyAutoPrepRun').length, 1);
+  assert.equal(w.g.triggers.filter((t) => t.handler === 'monthlyAutoPrepCalcRun').length, 1);
   assert.ok(audits(w).some((x) => x.Status === 'AUTOPREP_TRIGGER_INSTALL'));
 });
 
-test('removeMonthlyAutoPrepTrigger: owner only, removes only its own trigger', () => {
+test('removeMonthlyAutoPrepTrigger: owner only, removes both prep and calc triggers, leaves others', () => {
   const w = world();
-  w.g.triggers.push({ handler: 'PHASE1_V2' });
+  w.g.triggers.push({ handler: 'OTHER_TRIGGER' });
   w.c.installMonthlyAutoPrepTrigger();
-  assert.equal(w.g.triggers.length, 2);
+  assert.equal(w.g.triggers.length, 3); // OTHER + prep + calc
   const r = plain(w.c.removeMonthlyAutoPrepTrigger());
-  assert.deepEqual(r, { removed: true });
-  assert.deepEqual(w.g.triggers.map((t) => t.handler), ['PHASE1_V2']);
+  assert.deepEqual(r, { removed: 2 });
+  assert.deepEqual(w.g.triggers.map((t) => t.handler), ['OTHER_TRIGGER']);
   w.user = HR;
   assert.throws(() => w.c.removeMonthlyAutoPrepTrigger(), /Owner only/);
 });
