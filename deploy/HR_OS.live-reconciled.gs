@@ -10112,11 +10112,11 @@ function monthlyAutoPrepCalcRun() {
   autoPrep_ensureWorkingDays_(period); // safety net: fill any blanks PREPARE_MONTH may have created
   SpreadsheetApp.flush();
   var calcStep = autoPrep_step_('CALCULATE_DRAFT', function () { return autoPrep_calculateSafePopulations_(period); });
-  var readinessStep = autoPrep_step_('CHECK_READINESS', function () { return checkReadiness(period, null); });
+  // CHECK_READINESS already ran in Phase 1 (monthlyAutoPrepRun); skipping here to stay within the 6-minute limit.
 
   audit('AUTOPREP_CALC_RUN', period, '', { calcOk: calcStep.ok });
 
-  var text = autoPrep_summaryText_(period, [calcStep], readinessStep, calcStep);
+  var text = autoPrep_summaryText_(period, [calcStep], null, calcStep);
   var sheetUrl = SpreadsheetApp.getActiveSpreadsheet().getUrl();
   text = text + '\n\nOpen HR OS sheet to review: ' + sheetUrl;
   var hr = notifyEmailList(getControl('HR_APPROVER_EMAIL', ''));
@@ -10207,7 +10207,9 @@ function autoPrep_summaryText_(period, steps, readinessStep, calcStep) {
     if (s === readinessStep || s === calcStep) return; // reported separately below, with their own breakdown
     lines.push((s.ok ? 'OK  ' : 'FAIL') + ' ' + s.step + (s.ok ? '' : ': ' + s.error));
   });
-  if (readinessStep.ok) {
+  if (!readinessStep) {
+    lines.push('READINESS: ran in Phase 1 (prep phase) - see earlier notification');
+  } else if (readinessStep.ok) {
     var r = readinessStep.result;
     lines.push('READINESS: ' + r.ready + ' ready, ' + r.warn + ' warn, ' + r.hold + ' hold, ' + r.blocked + ' blocked');
     Object.keys(r.byPopulation || {}).forEach(function (pop) {

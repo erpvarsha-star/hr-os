@@ -45,6 +45,14 @@ test('autoPrep_summaryText_: a failed readiness check and a failed calculate ste
   assert.match(text, /CALCULATE_DRAFT: could not run - bang/);
 });
 
+test('autoPrep_summaryText_: null readinessStep (Phase 2 calc-only run) emits a "ran in Phase 1" line instead of crashing', () => {
+  const { c } = makeEnv();
+  const calcStep = { step: 'CALCULATE_DRAFT', ok: true, result: { calculated: ['STAFF'], skipped: [] } };
+  const text = c.autoPrep_summaryText_('2026-11', [calcStep], null, calcStep);
+  assert.match(text, /READINESS: ran in Phase 1/);
+  assert.match(text, /CALCULATE_DRAFT: calculated STAFF/);
+});
+
 test('autoPrep_csvCell_: quotes a value only when it contains a comma, quote, or newline', () => {
   const { c } = makeEnv();
   assert.equal(c.autoPrep_csvCell_('STAFF'), 'STAFF');
