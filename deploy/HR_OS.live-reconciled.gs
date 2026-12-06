@@ -10112,11 +10112,12 @@ function monthlyAutoPrepCalcRun() {
   autoPrep_ensureWorkingDays_(period); // safety net: fill any blanks PREPARE_MONTH may have created
   SpreadsheetApp.flush();
   var calcStep = autoPrep_step_('CALCULATE_DRAFT', function () { return autoPrep_calculateSafePopulations_(period); });
+  var attStep = autoPrep_step_('GENERATE_ATT_SUMMARY', function () { return autoPrep_generateAttSummary_(period); });
   // CHECK_READINESS already ran in Phase 1 (monthlyAutoPrepRun); skipping here to stay within the 6-minute limit.
 
-  audit('AUTOPREP_CALC_RUN', period, '', { calcOk: calcStep.ok });
+  audit('AUTOPREP_CALC_RUN', period, '', { calcOk: calcStep.ok, attSummaryOk: attStep.ok });
 
-  var text = autoPrep_summaryText_(period, [calcStep], null, calcStep);
+  var text = autoPrep_summaryText_(period, [attStep], null, calcStep);
   var sheetUrl = SpreadsheetApp.getActiveSpreadsheet().getUrl();
   text = text + '\n\nOpen HR OS sheet to review: ' + sheetUrl;
   var hr = notifyEmailList(getControl('HR_APPROVER_EMAIL', ''));
@@ -10126,7 +10127,7 @@ function monthlyAutoPrepCalcRun() {
   notify_(to, 'HR OS: ' + period + ' payroll DRAFT calculated - review before HR approve', text);
   if (calcStep.ok && calcStep.result.calculated.length) autoPrep_emailDraftCsv_(period, to);
 
-  return { period: period, calcStep: calcStep };
+  return { period: period, calcStep: calcStep, attStep: attStep };
 }
 
 /**
@@ -10274,6 +10275,70 @@ function menuInstallMonthlyAutoPrep() { run_('Install monthly auto-prep trigger'
 function menuRemoveMonthlyAutoPrep() { run_('Remove monthly auto-prep trigger', removeMonthlyAutoPrepTrigger); }
 function menuRunMonthlyAutoPrepNow() { run_('Run monthly auto-prep now', monthlyAutoPrepRun); }
 function menuRunMonthlyAutoPrepCalcNow() { run_('Run monthly auto-prep: calculate draft now', monthlyAutoPrepCalcRun); }
+
+// ---------------------------------------------------------------- ATT_SUMMARY generation
+
+/**
+ * Creates (or clears) the "{period} ATT_SUMMARY" tab and writes one row per employee showing attendance code
+ * counts deduced from ATTENDANCE_DAILY. Duplicate form submissions are resolved by taking the last code per
+ * (EMP_ID, DATE) pair (last row in sheet order wins, matching the HR form-override policy).
+ * Returns { employees: N, tab: tabName } or { employees: 0 } when no data exists yet.
+ */
+function autoPrep_generateAttSummary_(period) {
+  var HEADER = ['EMP_ID', 'SITE', 'PRESENT(P)', 'HALF_DAY(HD)', 'PAID_HOLIDAY(PH)',
+                'ABSENT(A)', 'WEEKLY_OFF(WO)', 'OT', 'OTHER', 'TOTAL_DATES'];
+
+  // Last code per (EMP_ID, DATE) wins
+  var last = {};
+  readObjects(TABS.ATTENDANCE_DAILY).forEach(function (r) {
+    var date = toIsoDate(r.DATE).slice(0, 10);
+    if (!date || date.slice(0, 7) !== period) return;
+    var empId = String(r.EMP_ID || '').trim();
+    if (!empId) return;
+    last[empId + '|' + date] = {
+      empId: empId,
+      site: String(r.SITE || '').trim(),
+      code: String(r.CODE || '').trim().toUpperCase()
+    };
+  });
+
+  // Aggregate per employee
+  var empMap = {};
+  Object.keys(last).forEach(function (key) {
+    var v = last[key];
+    if (!empMap[v.empId]) empMap[v.empId] = { site: v.site, counts: {}, total: 0 };
+    var e = empMap[v.empId];
+    e.counts[v.code] = (e.counts[v.code] || 0) + 1;
+    e.total++;
+  });
+
+  var empIds = Object.keys(empMap).sort();
+  if (!empIds.length) return { employees: 0 };
+
+  var rows = [HEADER];
+  empIds.forEach(function (id) {
+    var e = empMap[id];
+    var c = e.counts;
+    var known = (c['P'] || 0) + (c['HD'] || 0) + (c['PH'] || 0) + (c['A'] || 0) + (c['WO'] || 0) + (c['OT'] || 0);
+    rows.push([id, e.site, c['P'] || 0, c['HD'] || 0, c['PH'] || 0,
+               c['A'] || 0, c['WO'] || 0, c['OT'] || 0, e.total - known, e.total]);
+  });
+
+  var tabName = period + ' ATT_SUMMARY';
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(tabName);
+  if (!sheet) {
+    sheet = ss.insertSheet(tabName);
+    sheet.setTabColor('#00bcd4');
+  } else {
+    sheet.clearContents();
+  }
+  sheet.getRange(1, 1, rows.length, HEADER.length).setValues(rows);
+  sheet.getRange(1, 1, 1, HEADER.length).setFontWeight('bold');
+  SpreadsheetApp.flush();
+
+  return { employees: rows.length - 1, tab: tabName };
+}
 
 // ===== 90_Menu.gs =====
 /**
