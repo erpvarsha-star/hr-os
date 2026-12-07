@@ -74,11 +74,12 @@ function monthlyAutoPrepCalcRun() {
   var period = autoPrepTargetPeriod_(new Date());
   autoPrep_ensureWorkingDays_(period); // safety net: fill any blanks PREPARE_MONTH may have created
   SpreadsheetApp.flush();
+  var snapStep = autoPrep_step_('CREATE_PERIOD_SNAPSHOT_TABS', function () { return autoPrep_createPeriodSnapshot_(period); });
   var calcStep = autoPrep_step_('CALCULATE_DRAFT', function () { return autoPrep_calculateSafePopulations_(period); });
   var attStep = autoPrep_step_('GENERATE_ATT_SUMMARY', function () { return autoPrep_generateAttSummary_(period); });
   // CHECK_READINESS already ran in Phase 1 (monthlyAutoPrepRun); skipping here to stay within the 6-minute limit.
 
-  audit('AUTOPREP_CALC_RUN', period, '', { calcOk: calcStep.ok, attSummaryOk: attStep.ok });
+  audit('AUTOPREP_CALC_RUN', period, '', { snapOk: snapStep.ok, calcOk: calcStep.ok, attSummaryOk: attStep.ok });
 
   var text = autoPrep_summaryText_(period, [attStep], null, calcStep);
   var sheetUrl = SpreadsheetApp.getActiveSpreadsheet().getUrl();
@@ -297,7 +298,8 @@ function autoPrep_generateAttSummary_(period) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheet = ss.getSheetByName(tabName);
   if (!sheet) {
-    sheet = ss.insertSheet(tabName);
+    var attInsertAt = autoPrep_periodSnapshotInsertIndex_(ss, period) + populationList().length;
+    sheet = ss.insertSheet(tabName, attInsertAt);
     sheet.setTabColor('#00bcd4');
   } else {
     sheet.clearContents();
@@ -307,4 +309,49 @@ function autoPrep_generateAttSummary_(period) {
   SpreadsheetApp.flush();
 
   return { employees: rows.length - 1, tab: tabName };
+}
+
+/**
+ * Returns the 0-based index at which period snapshot tabs should be inserted —
+ * the position immediately after PAYROLL_DRAFT (or 33 as a safe fallback).
+ */
+function autoPrep_periodSnapshotInsertIndex_(ss, period) {
+  // Check if any snapshot tab for this period already exists; insert after the last one found.
+  var pops = populationList();
+  for (var i = pops.length - 1; i >= 0; i--) {
+    var existing = ss.getSheetByName(period + ' PAYROLL_' + pops[i]);
+    if (existing) return existing.getIndex(); // getIndex() is 1-based; inserting there puts new tab right after it
+  }
+  // No snapshot tab yet — insert right after PAYROLL_DRAFT.
+  var draft = ss.getSheetByName('PAYROLL_DRAFT');
+  return draft ? draft.getIndex() : 33; // getIndex() 1-based = 0-based insertSheet index after PAYROLL_DRAFT
+}
+
+/**
+ * Creates {period} PAYROLL_{POP} snapshot tabs right after PAYROLL_DRAFT (orange).
+ * Tabs that already exist are left untouched. Called before calculateDraft so the
+ * engine can write data into them when it copies rows to the working PAYROLL_* tabs.
+ * Note: the engine writes to permanent PAYROLL_STAFF etc., not to these snapshot tabs.
+ * These are created as named views HR can open directly; data is copied into them by
+ * the SNAPSHOT step that runs after HR-approval (if implemented), or manually by HR.
+ */
+function autoPrep_createPeriodSnapshot_(period) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var pops = populationList();
+  var created = [];
+
+  // Insert in reverse order so the final order after insertions is STAFF→WORKER→CONSULTANT→...
+  // Each insert at the same index pushes the previously inserted tab one position right.
+  var insertAt = autoPrep_periodSnapshotInsertIndex_(ss, period);
+  for (var i = pops.length - 1; i >= 0; i--) {
+    var tabName = period + ' PAYROLL_' + pops[i];
+    if (!ss.getSheetByName(tabName)) {
+      var sheet = ss.insertSheet(tabName, insertAt);
+      sheet.setTabColor('#ff9900');
+      created.push(tabName);
+    }
+  }
+
+  SpreadsheetApp.flush();
+  return { created: created };
 }
