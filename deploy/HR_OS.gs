@@ -1,6 +1,5 @@
-var HROS_VERSION = '2026-12-02 857baa1';
+var HROS_VERSION = '2026-12-04 reconciled-live+autocalc';
 // VFL HR OS — combined Apps Script (generated from apps-script/*.gs; do not edit here)
-
 // ===== 00_Config.gs =====
 /**
  * 00_Config.gs - constants, period helpers, PAYROLL_CONTROL readers.
@@ -10,9 +9,9 @@ var HROS_SPREADSHEET_ID = '10-OpV86Gvi_TlBPQ6zKQC6y7MLWqietELGU3G06exIM';
 var HROS_TZ = 'Asia/Kolkata';
 /** Hard floor. PAYROLL_CONTROL.MIN_PERIOD may raise it, never lower it. */
 var HROS_MIN_PERIOD_FLOOR = '2026-09';
-
 var TABS = {
   PAYROLL_CONTROL: 'PAYROLL_CONTROL',
+  RUN_PAYROLL: 'RUN_PAYROLL',
   PAYROLL_PERIOD_CATEGORY: 'PAYROLL_PERIOD_CATEGORY',
   STATUTORY_CONFIG: 'STATUTORY_CONFIG',
   PT_EXEMPTIONS: 'PT_EXEMPTIONS',
@@ -38,6 +37,7 @@ var TABS = {
   PAYROLL_EXCEPTIONS: 'PAYROLL_EXCEPTIONS',
   PAYROLL_RECON: 'PAYROLL_RECON',
   PAYROLL_READINESS: 'PAYROLL_READINESS',
+  PAYROLL_CLARIFICATIONS: 'PAYROLL_CLARIFICATIONS',
   PAYROLL_LOCKED: 'PAYROLL_LOCKED',
   PAYSLIP_REGISTER: 'PAYSLIP_REGISTER',
   PAYSLIP_EMAIL_LOG: 'PAYSLIP_EMAIL_LOG',
@@ -55,7 +55,6 @@ var TABS = {
   ADVANCE_LEDGER: 'ADVANCE_LEDGER',
   CORRECTIONS_LOG: 'CORRECTIONS_LOG'
 };
-
 var POP = {
   STAFF: 'STAFF',
   PERMANENT_WORKER: 'PERMANENT_WORKER',
@@ -66,7 +65,6 @@ var POP = {
 var POPULATION_LIST = ['STAFF', 'PERMANENT_WORKER', 'CONSULTANT', 'PUNE_STAFF'];
 var SITE_VFL = 'VFL';
 var SITE_PUNE = 'PUNE';
-
 var DAILY_CODES = ['P', 'HD', 'A', 'WO', 'PH', 'EL', 'CL', 'SL', 'OD', 'COFF', 'LWP'];
 var WEEKDAY_CODES = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 var FEED_LIST = ['ATTENDANCE', 'CANTEEN', 'OT', 'EFFICIENCY', 'ADVANCE', 'SOCIETY', 'ADJUSTMENTS', 'HOLIDAYS', 'LEAVE'];
@@ -81,13 +79,10 @@ var GLOBAL_BLOCKER_CODES = ['INVALID_WORKING_DAYS', 'MISSING_STATUTORY_KEY', 'UN
 var ADJUSTMENT_TYPES = ['ARREARS', 'DISPATCH_INCENTIVE', 'OTHER_ALLOWANCE', 'LEAVE_ENCASHMENT', 'OT_EXTRA_WORK',
   'PRODUCTION_INCENTIVE', 'TDS', 'OTHER_DEDUCTION', 'PENALTY', 'CANTEEN_EXTRA'];
 var APPROVAL_STATUSES = ['PENDING', 'APPROVED'];
-
 /** Legacy PAYROLL_PERIOD_CATEGORY.STATUS value HR sets after entering + approving the working days (sheet note). */
 var LEGACY_WORKING_DAYS_APPROVED = 'APPROVED';
-
 var PERIOD_STATUS = { PENDING: 'PENDING', DRAFT: 'DRAFT', HR_APPROVED: 'HR_APPROVED',
   ACCOUNTS_APPROVED: 'ACCOUNTS_APPROVED', LOCKED: 'LOCKED' };
-
 /** DESIGN section 6 unified output columns. */
 var HROS_OUTPUT_COLUMNS = ['RUN_ID', 'PERIOD', 'POPULATION', 'EMP_ID', 'EMPLOYEE_NAME', 'DEPARTMENT', 'DESIGNATION',
   'WORKING_DAYS', 'PRESENT_DAYS', 'PHYSICAL_PRESENT_DAYS', 'WO_DAYS', 'PH_DAYS', 'EL', 'CL', 'SL', 'PAID_LEAVE_OTHER',
@@ -98,54 +93,48 @@ var HROS_OUTPUT_COLUMNS = ['RUN_ID', 'PERIOD', 'POPULATION', 'EMP_ID', 'EMPLOYEE
   'SOCIETY', 'ADVANCE', 'TDS', 'EFFICIENCY_PCT', 'EFFICIENCY_ELIGIBLE_AMOUNT', 'EFFICIENCY_DEDUCTION',
   'OTHER_DEDUCTION', 'TOTAL_DEDUCTIONS', 'NET_PAY', 'EMPLOYER_PF', 'EMPLOYER_ESI', 'BONUS_PROVISION',
   'GRATUITY_PROVISION', 'FLAGS', 'CALC_VERSION', 'CALCULATED_AT'];
-
+/** PAYROLL_CLARIFICATIONS columns: held employees awaiting HR / owner clarification (non-blocking run). */
+var HROS_CLARIFICATIONS_HEADERS = ['PAYROLL_MONTH', 'PAYROLL_CATEGORY', 'EMP_ID', 'EMPLOYEE_NAME', 'ISSUE_CODE',
+  'ISSUE_DETAIL', 'OWNER_ACTION_REQUIRED', 'ASSIGNED_TO', 'RESOLUTION_STATUS', 'RESOLUTION_NOTE', 'RESOLVED_BY',
+  'RESOLVED_AT', 'RUN_ID'];
 // ---------------------------------------------------------------- period helpers
-
 function parsePeriod(period) {
   var m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(String(period == null ? '' : period).trim());
   if (!m) throw new Error('Invalid PERIOD "' + period + '" (expected YYYY-MM)');
   return { year: parseInt(m[1], 10), month: parseInt(m[2], 10) };
 }
-
 function pad2_(n) { return (n < 10 ? '0' : '') + n; }
-
 function daysInMonth(period) {
   var p = parsePeriod(period);
   return new Date(Date.UTC(p.year, p.month, 0)).getUTCDate();
 }
-
 /** First day of period as 'YYYY-MM-DD'. */
 function periodStart(period) {
   var p = parsePeriod(period);
   return p.year + '-' + pad2_(p.month) + '-01';
 }
-
 /** Last day of period as 'YYYY-MM-DD'. */
 function periodEnd(period) {
   var p = parsePeriod(period);
   return p.year + '-' + pad2_(p.month) + '-' + pad2_(daysInMonth(period));
 }
-
 function monthName(period) {
   var names = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
     'November', 'December'];
   return names[parsePeriod(period).month - 1];
 }
-
 /** All ISO dates of the period. */
 function enumerateDates(period) {
   var out = [], n = daysInMonth(period), s = periodStart(period).slice(0, 8);
   for (var d = 1; d <= n; d++) out.push(s + pad2_(d));
   return out;
 }
-
 /** Weekday code (SUN..SAT) of an ISO date. */
 function weekdayOf(isoDate) {
   var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
   if (!m) throw new Error('Invalid date "' + isoDate + '"');
   return WEEKDAY_CODES[new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay()];
 }
-
 /** Date | 'YYYY-MM-DD...' | 'YYYY-MM' -> 'YYYY-MM' or ''. */
 function normalizePeriod(v) {
   if (v == null || v === '') return '';
@@ -156,7 +145,21 @@ function normalizePeriod(v) {
   var m = /^(\d{4})-(0[1-9]|1[0-2])(?:$|[-T\s])/.exec(String(v).trim());
   return m ? m[1] + '-' + m[2] : '';
 }
-
+/**
+ * Pure. True when daily forms are live for the period: period >= month of DAILY_REMINDER_FROM.
+ * A blank / unparseable go-live value keeps the daily checks on.
+ */
+function dailyFormsLive_(period, fromRaw) {
+  var from = toIsoDate(fromRaw);
+  return !from || String(period) >= from.slice(0, 7);
+}
+function dailyFormsLiveForPeriod_(period) {
+  return dailyFormsLive_(period, getControl('DAILY_REMINDER_FROM', ''));
+}
+function dailyFormsNotLiveMessage_(period) {
+  var from = toIsoDate(getControl('DAILY_REMINDER_FROM', ''));
+  return 'Daily forms went live ' + from.slice(0, 7) + '; no daily comparison for ' + period;
+}
 /** Date | 'YYYY-MM-DD...' -> 'YYYY-MM-DD' or ''. */
 function toIsoDate(v) {
   if (v == null || v === '') return '';
@@ -167,9 +170,7 @@ function toIsoDate(v) {
   var m = /^(\d{4})-(\d{2})-(\d{2})(?:$|[T\s])/.exec(String(v).trim());
   return m ? m[1] + '-' + m[2] + '-' + m[3] : '';
 }
-
 var DOJ_MONTHS_ = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-
 /**
  * 'd-Mon-yy' / 'd-Mon-yyyy' / 'd Mon yyyy' text (e.g. 5-Jun-05, 05-Jun-2005) -> ISO date, or '' when not that shape / not a
  * real date. Unambiguous (the month is a name). 2-digit years: > the current 2-digit year -> 19yy, else 20yy.
@@ -185,7 +186,6 @@ function parseDojMonthText_(v) {
   var dt = new Date(Date.UTC(y, mo - 1, d));
   return dt.getUTCMonth() === mo - 1 ? y + '-' + pad2_(mo) + '-' + pad2_(d) : '';
 }
-
 /** DOJ cell -> ISO, DAY-FIRST for numeric text (dd/mm/yyyy); Date, ISO and d-Mon-yy(yy) exact. Unparseable -> ''. */
 function parseDojDayFirst_(v) {
   if (v == null || v === '') return '';
@@ -201,7 +201,6 @@ function parseDojDayFirst_(v) {
   var dt = new Date(Date.UTC(y, mo - 1, d));
   return dt.getUTCMonth() === mo - 1 ? y + '-' + pad2_(mo) + '-' + pad2_(d) : '';
 }
-
 /** Throws if period is malformed or earlier than the minimum. Pure when minPeriod is passed/defaulted. */
 function assertPeriodAllowed(period, minPeriod) {
   parsePeriod(period);
@@ -212,17 +211,15 @@ function assertPeriodAllowed(period, minPeriod) {
   }
   return true;
 }
-
 // ---------------------------------------------------------------- payroll categories (PAYROLL_CATEGORY_CONFIG)
 // Adding a category = adding a row to PAYROLL_CATEGORY_CONFIG. Everything that used to iterate the four hard-coded
 // populations (period rows, feeds, readiness, engine, approvals, lock, payslips, register, daily forms) iterates the
 // configured ACTIVE categories. CALC_METHOD picks which of the four calculation functions is used.
-
 var CATEGORY_CONFIG_HEADERS = ['CATEGORY_CODE', 'DISPLAY_NAME', 'CALC_METHOD', 'SITE', 'PAYSLIP', 'PAYSLIP_TEMPLATE_KEY',
   'RATE_SOURCE', 'ACTIVE', 'APPROVED_BY', 'APPROVED_AT'];
 var CALC_METHODS = ['STAFF', 'PERMANENT_WORKER', 'CONSULTANT', 'PUNE_STAFF'];
 var RATE_SOURCES = ['SALARY_STRUCTURE', 'RATE_PROFILE'];
-var PAYSLIP_TEMPLATE_KEYS = ['STAFF', 'WORKER'];
+var PAYSLIP_TEMPLATE_KEYS = ['STAFF', 'WORKER', 'CONSULTANT', 'PUNE'];
 /** Seed rows of PAYROLL_CATEGORY_CONFIG = the built-in defaults (APPROVED_BY blank: the owner signs them off once). */
 var CATEGORY_DEFAULTS = [
   { CATEGORY_CODE: 'STAFF', DISPLAY_NAME: 'Staff', CALC_METHOD: 'STAFF', SITE: 'VFL', PAYSLIP: 'Y',
@@ -237,20 +234,15 @@ var CATEGORY_DEFAULTS = [
 /** Population tab names of the four built-in categories; any other category writes to PAYROLL_<CODE>. */
 var CATEGORY_TABS_DEFAULT = { STAFF: 'PAYROLL_STAFF', PERMANENT_WORKER: 'PAYROLL_WORKER', CONSULTANT: 'PAYROLL_CONSULTANT',
   PUNE_STAFF: 'PAYROLL_PUNE_STAFF' };
-
 var HROS_CATEGORY_CACHE_ = null;
-
 /** Forget the per-execution category cache (Apps Script runs each execution in a fresh scope; tests call this after editing the tab). */
 function categoryConfigReset_() { HROS_CATEGORY_CACHE_ = null; }
-
 function cat_yn_(v) { return String(v == null ? '' : v).trim().toUpperCase() === 'Y'; }
-
 /** Normalised SITE cell; the pre-rename code of the VFL Waluj plant is still accepted until the sheet is migrated. */
 function legacySite_(v) {
   var s = String(v == null ? '' : v).trim().toUpperCase();
   return s === 'NASHIK' ? SITE_VFL : s; // legacy-alias
 }
-
 /** Pure: one PAYROLL_CATEGORY_CONFIG row object -> normalized entry (or null when the code is blank). */
 function categoryEntryFromRow(r) {
   var code = String(r.CATEGORY_CODE == null ? '' : r.CATEGORY_CODE).trim();
@@ -263,21 +255,18 @@ function categoryEntryFromRow(r) {
     rateSource: String(r.RATE_SOURCE == null ? '' : r.RATE_SOURCE).trim().toUpperCase() || 'SALARY_STRUCTURE',
     active: cat_yn_(r.ACTIVE), approvedBy: String(r.APPROVED_BY == null ? '' : r.APPROVED_BY).trim(), fromSheet: true };
 }
-
 /** Pure: problems in a category entry (used by the setup / approval and by tests). */
 function categoryEntryProblems(e) {
   var out = [];
   if (CALC_METHODS.indexOf(e.method) < 0) out.push(e.code + ': CALC_METHOD must be one of ' + CALC_METHODS.join(', '));
   if (e.site !== SITE_VFL && e.site !== SITE_PUNE) out.push(e.code + ': SITE must be VFL or PUNE');
   if (RATE_SOURCES.indexOf(e.rateSource) < 0) out.push(e.code + ': RATE_SOURCE must be SALARY_STRUCTURE or RATE_PROFILE');
-  if (e.payslip && PAYSLIP_TEMPLATE_KEYS.indexOf(e.templateKey) < 0) out.push(e.code + ': PAYSLIP=Y needs PAYSLIP_TEMPLATE_KEY STAFF or WORKER');
+  if (e.payslip && PAYSLIP_TEMPLATE_KEYS.indexOf(e.templateKey) < 0) out.push(e.code + ': PAYSLIP=Y needs PAYSLIP_TEMPLATE_KEY one of ' + PAYSLIP_TEMPLATE_KEYS.join(', '));
   return out;
 }
-
 function categoryDefaults_() {
   return CATEGORY_DEFAULTS.map(function (r) { var e = categoryEntryFromRow(r); e.fromSheet = false; return e; });
 }
-
 /**
  * All configured categories (active or not). Tab absent / empty / unreadable -> the built-in defaults (approved = true).
  * A first row with a blank CATEGORY_CODE is skipped; a duplicate code keeps the first row.
@@ -302,53 +291,40 @@ function categoryConfigAll_() {
   HROS_CATEGORY_CACHE_ = list || categoryDefaults_();
   return HROS_CATEGORY_CACHE_;
 }
-
 /** ACTIVE configured categories in configured order. */
 function categoryList() { return categoryConfigAll_().filter(function (e) { return e.active; }); }
-
 /** Codes of the ACTIVE categories (replaces the former hard-coded POPULATION_LIST). */
 function populationList() { return categoryList().map(function (e) { return e.code; }); }
-
 /** Config entry (active or not) of a category code, or null. */
 function categoryEntry(code) {
   var all = categoryConfigAll_(), c = String(code == null ? '' : code).trim();
   for (var i = 0; i < all.length; i++) if (all[i].code === c) return all[i];
   return null;
 }
-
 /** True when the code is a configured category, active or not (an unconfigured one is UNKNOWN_CATEGORY). */
 function isConfiguredCategory(code) { return !!categoryEntry(code); }
-
 /** CALC_METHOD of a category ('' when the category is not configured). */
 function categoryMethod(code) {
   var e = categoryEntry(code);
   return e ? e.method : '';
 }
-
 function isKnownPopulation(pop) { var e = categoryEntry(pop); return !!e && e.active; }
-
 function siteForPopulation(pop) {
   var e = categoryEntry(pop);
   if (e && e.active && (e.site === SITE_VFL || e.site === SITE_PUNE)) return e.site;
   throw new Error('Unknown population "' + pop + '"');
 }
-
 /** Name of the population output tab (PAYROLL_STAFF ...; PAYROLL_<CODE> for a new category, max 100 chars). */
 function populationTab(code) {
   var c = String(code == null ? '' : code).trim();
   return CATEGORY_TABS_DEFAULT[c] || ('PAYROLL_' + c).slice(0, 100);
 }
-
 /** Active categories that get a payslip (PAYSLIP = Y). */
 function payslipPopulations() { return categoryList().filter(function (e) { return e.payslip; }).map(function (e) { return e.code; }); }
-
 /** Codes of the ACTIVE categories of a site. */
 function populationsOfSite(site) { return categoryList().filter(function (e) { return e.site === site; }).map(function (e) { return e.code; }); }
-
 function nowIso_() { return Utilities.formatDate(new Date(), HROS_TZ, "yyyy-MM-dd'T'HH:mm:ss"); }
-
 // ---------------------------------------------------------------- PAYROLL_CONTROL readers
-
 /** KEY -> VALUE (raw cell values) from PAYROLL_CONTROL. */
 function readControlMap() {
   var map = {};
@@ -359,13 +335,11 @@ function readControlMap() {
   }
   return map;
 }
-
 function getControl(key, defaultValue) {
   var map = readControlMap();
   if (key in map && map[key] !== '' && map[key] != null) return map[key];
   return defaultValue === undefined ? '' : defaultValue;
 }
-
 /** Update existing key or append. VALUE is always stored as text to stop Sheets reformatting. */
 function setControl(key, value, note) {
   var sheet = ensureSheet(TABS.PAYROLL_CONTROL);
@@ -381,52 +355,42 @@ function setControl(key, value, note) {
   }
   appendObjects(sheet, [{ KEY: key, VALUE: value, NOTE: note || '', UPDATED_AT: nowIso_() }], { textHeaders: ['VALUE'] });
 }
-
 /** Effective minimum period: max(floor, PAYROLL_CONTROL.MIN_PERIOD). Control can raise but never lower it. */
 function getMinPeriod() {
   var v = normalizePeriod(getControl('MIN_PERIOD', ''));
   return (v && v > HROS_MIN_PERIOD_FLOOR) ? v : HROS_MIN_PERIOD_FLOOR;
 }
-
 function getWeeklyOff(site) {
   var key = site === SITE_PUNE ? 'PUNE_WEEKLY_OFF' : 'VFL_WEEKLY_OFF';
   var v = String(getControl(key, 'SUN')).trim().toUpperCase();
   if (WEEKDAY_CODES.indexOf(v) < 0) throw new Error(key + ' must be one of ' + WEEKDAY_CODES.join(',') + ' (got "' + v + '")');
   return v;
 }
-
 /** Pure. "VFL1001, VFL1002;VFL1003" -> {VFL1001: true, ...} (comma / semicolon / whitespace separated, upper-cased). */
 function parseIdSet_(v) {
   var out = {};
   String(v == null ? '' : v).split(/[\s,;]+/).forEach(function (x) { x = x.trim().toUpperCase(); if (x) out[x] = true; });
   return out;
 }
-
 /** PAYROLL_CONTROL key holding a list of EMP_IDs -> {EMP_ID: true} (empty when the key is absent or blank). */
 function controlIdSet_(key) { return getSheet(TABS.PAYROLL_CONTROL) ? parseIdSet_(getControl(key, '')) : {}; }
-
 /** Employees marked present for every working day without any register / form entry (PAYROLL_CONTROL AUTO_FULL_ATTENDANCE_EMP_IDS). */
 function autoFullAttendanceIdSet_() { return controlIdSet_('AUTO_FULL_ATTENDANCE_EMP_IDS'); }
-
 /** Pure. Drops the auto-attendance employees from a roster (they need no register / monthly-form entry). */
 function withoutAutoAttendance_(roster, autoIds) {
   var out = (roster || []).filter(function (e) { return !(autoIds && autoIds[String(e.EMP_ID).trim().toUpperCase()]); });
   ['duplicates', 'joinersExcluded', 'dojWarnings'].forEach(function (k) { if (roster && roster[k] !== undefined) out[k] = roster[k]; });
   return out;
 }
-
 /** Employees whose zero salary is intentional: no ZERO_SALARY_STRUCTURE hold (PAYROLL_CONTROL ZERO_PAY_ALLOWED_EMP_IDS). */
 function zeroPayAllowedIdSet_() { return controlIdSet_('ZERO_PAY_ALLOWED_EMP_IDS'); }
-
 /** Owner approver (approves attendance disputes). PAYROLL_CONTROL OWNER_APPROVER_EMAIL, seeded by setup. */
 function getOwnerApproverEmail() { return String(getControl('OWNER_APPROVER_EMAIL', '')).trim(); }
-
 /** Two-step guard: static floor first (no sheet access), then configured minimum. */
 function guardPeriod_(period) {
   assertPeriodAllowed(period);
   assertPeriodAllowed(period, getMinPeriod());
 }
-
 /** { population: STATUS } for period from PAYROLL_PERIOD_CATEGORY. */
 function getPeriodStatusMap(period) {
   var map = {};
@@ -436,7 +400,6 @@ function getPeriodStatusMap(period) {
   });
   return map;
 }
-
 /**
  * Which employees does a lock freeze? A LOCKED period x population freezes its employees EXCEPT the ones that were held in
  * the locked run and are not in PAYROLL_LOCKED yet: they can still be fixed (register, attendance approval, feeds) and paid
@@ -466,15 +429,12 @@ function lockScope_(period) {
     return !!pops[pop] && !open[String(empId == null ? '' : empId).trim().toUpperCase()];
   } };
 }
-
 function isLocked(period, population) {
   return getPeriodStatusMap(period)[population] === PERIOD_STATUS.LOCKED;
 }
-
 function assertNotLocked(period, population) {
   if (isLocked(period, population)) throw new Error('Period ' + period + ' x ' + population + ' is LOCKED - refused');
 }
-
 // ===== 01_SheetUtil.gs =====
 /**
  * 01_SheetUtil.gs - header-mapped sheet access. Never clears or deletes anything.
@@ -482,13 +442,10 @@ function assertNotLocked(period, population) {
  */
 var HROS_TEXT_HEADERS = ['PAYROLL_MONTH', 'PERIOD', 'DATE', 'EMP_ID', 'KEY', 'ROW_KEY', 'SOURCE_REF', 'EFFECTIVE_FROM',
   'EFFECTIVE_TO', 'LOCK_ID'];
-
 function getSpreadsheet_() {
   return SpreadsheetApp.getActiveSpreadsheet() || SpreadsheetApp.openById(HROS_SPREADSHEET_ID);
 }
-
 function getSheet(name) { return getSpreadsheet_().getSheetByName(name); }
-
 function resolveSheet_(sheetOrName) {
   if (typeof sheetOrName === 'string') {
     var s = getSheet(sheetOrName);
@@ -497,19 +454,16 @@ function resolveSheet_(sheetOrName) {
   }
   return sheetOrName;
 }
-
 /** Create the tab if missing; never touches an existing one. */
 function ensureSheet(name) {
   var ss = getSpreadsheet_();
   return ss.getSheetByName(name) || ss.insertSheet(name);
 }
-
 function getHeaders(sheet) {
   var lc = sheet.getLastColumn();
   if (lc < 1) return [];
   return sheet.getRange(1, 1, 1, lc).getValues()[0].map(function (h) { return String(h == null ? '' : h).trim(); });
 }
-
 /** Array of objects keyed by header, plus _row (1-based sheet row). Blank rows skipped. */
 function readObjects(sheetOrName) {
   var sheet = resolveSheet_(sheetOrName);
@@ -528,13 +482,11 @@ function readObjects(sheetOrName) {
   }
   return out;
 }
-
 function textHeaderSet_(opts) {
   var set = {};
   HROS_TEXT_HEADERS.concat((opts && opts.textHeaders) || []).forEach(function (h) { set[h] = true; });
   return set;
 }
-
 /** Append objects as rows mapped by header. Unknown keys throw (fail closed). Returns first row written. */
 function appendObjects(sheetOrName, objs, opts) {
   if (!objs || !objs.length) return 0;
@@ -560,7 +512,6 @@ function appendObjects(sheetOrName, objs, opts) {
   sheet.getRange(start, 1, rows.length, headers.length).setValues(rows);
   return start;
 }
-
 /** updates = [{row, values:{HEADER: value}}]. Writes only the named cells (contiguous groups). */
 function updateRows(sheetOrName, updates, opts) {
   if (!updates || !updates.length) return;
@@ -589,12 +540,10 @@ function updateRows(sheetOrName, updates, opts) {
     }
   });
 }
-
 /** Update the cells of one row by header name. */
 function updateCells(sheetOrName, rowNum, values, opts) {
   updateRows(sheetOrName, [{ row: rowNum, values: values }], opts);
 }
-
 /**
  * Append missing header names to the right of the last non-blank header. Existing columns are never
  * removed, renamed or reordered. If row 1 is entirely blank the full header is written.
@@ -617,7 +566,6 @@ function ensureHeaders(sheet, wanted) {
   if (missing.length) sheet.getRange(1, lastNonBlank + 2, 1, missing.length).setValues([missing]);
   return { written: [], added: missing };
 }
-
 /**
  * Protection that only the script owner (effective user) can edit through, plus the optional extra editors (approver
  * emails: a script run by a non-editor cannot write a protected tab). Never removes existing protections.
@@ -644,11 +592,9 @@ function protectSheet(sheet, description, extraEditorEmails) {
   }
   return protection;
 }
-
 function isSheetProtected(sheet) {
   return sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET).length > 0;
 }
-
 function setListValidation(sheet, headerName, list, rows) {
   var headers = getHeaders(sheet);
   var col = headers.indexOf(headerName);
@@ -656,7 +602,6 @@ function setListValidation(sheet, headerName, list, rows) {
   var rule = SpreadsheetApp.newDataValidation().requireValueInList(list, true).setAllowInvalid(false).build();
   sheet.getRange(2, col + 1, rows || 1000, 1).setDataValidation(rule);
 }
-
 // ===== 02_Setup.gs =====
 /**
  * 02_Setup.gs - idempotent setup (DESIGN section 2). Builds EVERY tab the code uses (exact headers, validations, hidden /
@@ -665,7 +610,6 @@ function setListValidation(sheet, headerName, list, rows) {
  * clears or renames a tab or a row; the only thing it does to existing tabs is to move them into the standard order.
  */
 var HROS_DEFAULT_EFFECTIVE_FROM = '2026-09';
-
 var HROS_PERIOD_CATEGORY_HEADERS = ['PAYROLL_MONTH', 'PAYROLL_CATEGORY', 'WORKING_DAYS', 'STATUS', 'APPROVED_BY', 'APPROVED_AT', 'NOTE',
   'DRAFT_RUN_ID', 'DRAFT_HASH', 'HR_APPROVED_BY', 'HR_APPROVED_AT', 'ACCOUNTS_APPROVED_BY', 'ACCOUNTS_APPROVED_AT', 'LOCKED_AT', 'LOCK_ID'];
 var HROS_STATUTORY_HEADERS = ['KEY', 'VALUE', 'NOTE', 'EFFECTIVE_FROM', 'EFFECTIVE_TO', 'VERSION', 'APPROVED_BY', 'APPROVED_AT'];
@@ -736,11 +680,9 @@ var HROS_ADVANCE_STATUSES = ['OPEN', 'CLOSED'];
 var CORRECTIONS_LOG_HEADERS = ['TIMESTAMP', 'SHEET', 'CELL', 'OLD_VALUE', 'NEW_VALUE', 'USER_EMAIL'];
 /** The three people allowed to edit a protected system-only tab (protectSheet unions these with whoever runs setup). */
 var HROS_PROTECT_SYSTEM_TABS = ['HR_APPROVER_EMAIL', 'OWNER_APPROVER_EMAIL', 'ACCOUNTS_APPROVER_EMAIL'];
-
 /** Form-response tabs created by Google Forms / code: never created here, only placed in the tab order when present. */
 var HROS_FORM_TABS_INPUT = ['OT_FORM_RESPONSES', 'CANTEEN_FORM_RESPONSES', 'EFFICIENCY_FORM_RESPONSES'];
 var HROS_FORM_TABS_ATTENDANCE = ['ATT_FORM_VFL_RAW', 'ATT_FORM_PUNE_RAW', 'ATT_MONTHLY_VFL_RAW', 'ATT_MONTHLY_PUNE_RAW'];
-
 /**
  * The tab registry, in tab order: Control -> Config -> Masters -> Monthly inputs -> Attendance -> Readiness / Payroll ->
  * Payslips -> Audit. {name, group, headers, hidden, protect: [control keys of the extra editors], validations: [[column, list]]}.
@@ -785,6 +727,11 @@ function hrosTabSpecs_() {
     { name: TABS.ATTENDANCE_COMPARISON, group: 'Attendance', headers: HROS_COMPARISON_HEADERS,
       validations: [['OWNER_DECISION', ['APPROVED', 'REJECTED']]] },
     { name: TABS.PAYROLL_READINESS, group: 'Payroll', headers: HROS_READINESS_HEADERS, protect: HROS_PROTECT_SYSTEM_TABS },
+    { name: TABS.PAYROLL_CLARIFICATIONS, group: 'Payroll', headers: HROS_CLARIFICATIONS_HEADERS,
+      protect: HROS_PROTECT_SYSTEM_TABS,
+      validations: [['ISSUE_CODE', ['MISSING_SALARY_STRUCTURE', 'UNAPPROVED_ATTENDANCE', 'ATTENDANCE_DISPUTE', 'MISSING_RATE_PROFILE', 'UNCONFIRMED_ZERO_PAY', 'OTHER_HOLD']],
+        ['ASSIGNED_TO', ['HR', 'ACCOUNTS', 'OWNER', 'EMPLOYEE']],
+        ['RESOLUTION_STATUS', ['OPEN', 'READY_TO_RECALC', 'RESOLVED_NEXT_CYCLE', 'HELD']]] },
     { name: TABS.PAYROLL_DRAFT, group: 'Payroll', headers: HROS_OUTPUT_COLUMNS, protect: HROS_PROTECT_SYSTEM_TABS }
   ];
   var seen = {};
@@ -810,7 +757,6 @@ function hrosTabSpecs_() {
   specs.push({ name: TABS.CORRECTIONS_LOG, group: 'Audit', headers: CORRECTIONS_LOG_HEADERS, protect: HROS_PROTECT_SYSTEM_TABS });
   return specs;
 }
-
 /** Tab names in the standard order, with the form-response tabs that exist slotted next to what they feed. */
 function hrosTabOrder_(existingNames, otTab) {
   var have = {};
@@ -825,16 +771,18 @@ function hrosTabOrder_(existingNames, otTab) {
       forms.forEach(function (n) { if (have[n] && out.indexOf(n) < 0) out.push(n); });
     }
     out.push(sp.name);
+    if (sp.name === TABS.PAYROLL_CONTROL) out.push(TABS.RUN_PAYROLL);
   });
   return out;
 }
-
 var HROS_CONTROL_DEFAULTS = [
   ['HR_APPROVER_EMAIL', 'hr@varshaforgings.com', 'HR approver (state machine)'],
   ['ACCOUNTS_APPROVER_EMAIL', 'accounts@varshaforgings.com', 'Accounts approver (state machine)'],
   ['MIN_PERIOD', '2026-09', 'Earliest period any write path accepts'],
   ['PAYSLIP_TEMPLATE_STAFF_ID', '1T7kwVNmOczXk4_-4OstofWOPSWGuEQxg7hKFo-Jci_w', 'Staff payslip template Doc'],
   ['PAYSLIP_TEMPLATE_WORKER_ID', '1MSmi8qVRL8SI8-svVihasYbLFGNo8Xkzko4VUaIX8SU', 'Worker payslip template Doc'],
+  ['PAYSLIP_TEMPLATE_CONSULTANT_ID', '', 'Consultant payslip template Doc (blank = create via HR OS > Payslips > Create consultant & Pune payslip templates)'],
+  ['PAYSLIP_TEMPLATE_PUNE_ID', '', 'Pune staff payslip template Doc (blank = create via HR OS > Payslips > Create consultant & Pune payslip templates)'],
   ['PAYSLIP_FOLDER_ID', '', 'Blank = payslip step blocked'],
   ['EMAIL_RELEASE_ENABLED', 'FALSE', 'Payslip email release switch'],
   ['EMAIL_QUOTA_RESERVE', '10', 'Daily mail recipients kept free for alerts; payslip sending stops at this many remaining and resumes next day 09:00 IST'],
@@ -844,6 +792,8 @@ var HROS_CONTROL_DEFAULTS = [
   ['OT_SOURCE_TAB', 'OT_FORM_RESPONSES', 'OT form-response tab (local; falls back to Overtime_Form if absent). With an external ID: the tab there (default Form Responses 1)'],
   ['OT_WINDOW_START_2026-09', '2026-08-26', 'one-time catch-up: Aug salary paid OT to 25-Aug'],
   ['LEAVE_WINDOW_START_2026-09', '2026-08-26', 'one-time catch-up: Aug payroll counted leave to 25-Aug; default leave window = calendar month'],
+  ['OT_WINDOW_START_2026-10', '2026-09-26', 'transition: Sep was paid outside HR OS on 26-Aug..25-Sep, so Oct OT starts 26-Sep (this also ends the Sep OT window at 25-Sep)'],
+  ['LEAVE_WINDOW_START_2026-10', '2026-09-26', 'transition: Sep paid outside HR OS to 25-Sep, so Oct leave starts 26-Sep (this also ends the Sep leave window at 25-Sep)'],
   ['OWNER_APPROVER_EMAIL', 'yash.munot@gmail.com', 'confirm owner email (owner approval of attendance disputes)'],
   ['REGISTER_ENTRY_EMAILS', '', 'Extra people (comma separated) who may submit the monthly attendance register; HR_APPROVER_EMAIL and OWNER_APPROVER_EMAIL always may'],
   ['REGISTER_ENTRY_EMAILS_VFL', 'hrmanager@varshaforgings.com', 'People (comma/space/semicolon separated) who may enter monthly days present for VFL employees only'],
@@ -856,7 +806,6 @@ var HROS_CONTROL_DEFAULTS = [
   ['STAGE_NOTIFICATIONS', 'Y', 'Y = tell HR / Accounts / owner after calculate, approve and lock; N = off'],
   ['ADVANCE_FORM_SOURCE_TAB', 'Advance Loan Form Responses', 'VFPL Advance\\Loan Form response tab (local; owner links the form here). Used only to record NEW loans - HR OS tracks the running balance itself (22_Advance.gs)']
 ];
-
 var HROS_STATUTORY_DEFAULTS = [
   ['PT_FEB_AMOUNT', '300', 'February PT amount'],
   ['PT_WOMEN_EXEMPT_UPTO', '25000', 'Maharashtra PT: women (EMPLOYEE_MASTER GENDER = F) whose PT basis is up to this monthly amount pay no PT; above it the normal slabs apply'],
@@ -872,11 +821,8 @@ var HROS_STATUTORY_DEFAULTS = [
   ['BONUS_RATE_WORKER', '0.18', ''],
   ['GRATUITY_RATE_WORKER', '0.0481', '']
 ];
-
 var HROS_PT_EXEMPTION_SEED = ['VFL4021', 'VFL4014', 'VFL4063'];
-
 function isNumericString_(s) { return /^-?\d+(\.\d+)?$/.test(String(s)); }
-
 /** Add KEY/VALUE rows whose KEY is missing. Non-numeric values are written as text. */
 function addMissingKeys_(tabName, defs, extraFn) {
   var sheet = ensureSheet(tabName);
@@ -895,7 +841,6 @@ function addMissingKeys_(tabName, defs, extraFn) {
   appendObjects(sheet, numeric);
   return added;
 }
-
 /** Move the tabs that exist into the standard order (moves only; nothing is deleted, cleared or renamed). Returns notes. */
 function hrosOrderTabs_(ss, order) {
   var notes = [];
@@ -913,7 +858,6 @@ function hrosOrderTabs_(ss, order) {
   } catch (e) { notes.push('tab order: ' + String(e && e.message ? e.message : e)); }
   return notes;
 }
-
 /**
  * One-time, idempotent relabel of the plant site to VFL (Waluj); safe to run when nothing needs migrating. Called first by hrosSetup.
  * Returns the list of changes made ([] when there was nothing to do). Never deletes response data.
@@ -923,7 +867,6 @@ function hrosMigrateSiteToVfl() {
   var ss = getSpreadsheet_();
   var OLD_SITE = 'NASHIK', OLD_WEEKLY_OFF_KEY = 'NASHIK_WEEKLY_OFF', OLD_FORM_ID_KEY = 'ATT_FORM_NASHIK_ID';
   var OLD_RAW_TAB = 'ATT_FORM_NASHIK_RAW', OLD_KEPT_TAB = 'ATT_FORM_NASHIK_OLD';
-
   // 1. SITE cells (a pure relabel: APPROVED_BY / APPROVED_AT are untouched, so the category approval stays valid)
   [TABS.PAYROLL_CATEGORY_CONFIG, TABS.HOLIDAY_CALENDAR].forEach(function (tab) {
     var sh = ss.getSheetByName(tab);
@@ -941,7 +884,6 @@ function hrosMigrateSiteToVfl() {
     }
   });
   categoryConfigReset_();
-
   // 2. control keys
   var ctl = ss.getSheetByName(TABS.PAYROLL_CONTROL);
   if (ctl) {
@@ -965,7 +907,6 @@ function hrosMigrateSiteToVfl() {
     });
     toDelete.sort(function (a, b) { return b - a; }).forEach(function (n) { ctl.deleteRow(n); });
   }
-
   // 3. the old form-response tab: unlink the form, delete when it holds no responses, otherwise keep it under a new name
   var raw = ss.getSheetByName(OLD_RAW_TAB);
   if (raw) {
@@ -988,7 +929,6 @@ function hrosMigrateSiteToVfl() {
   }
   return changes;
 }
-
 function hrosSetup() {
   var log = { createdTabs: [], headersWritten: [], columnsAdded: {}, keysAdded: {}, ptSeeded: [], categoriesSeeded: [], validations: [],
     hidden: [], protectedTabs: [], notes: [], siteMigration: [],
@@ -996,7 +936,6 @@ function hrosSetup() {
   var ss = getSpreadsheet_();
   log.siteMigration = hrosMigrateSiteToVfl();
   var specs = hrosTabSpecs_();
-
   // 1. every tab of the registry: create when missing, write / complete the header (columns are only appended on the right)
   specs.forEach(function (sp) {
     var existed = !!ss.getSheetByName(sp.name);
@@ -1006,12 +945,10 @@ function hrosSetup() {
     if (r.written.length) log.headersWritten.push(sp.name);
     if (r.added.length) log.columnsAdded[sp.name] = r.added;
   });
-
   // 2. control keys
   log.keysAdded.PAYROLL_CONTROL = addMissingKeys_(TABS.PAYROLL_CONTROL, HROS_CONTROL_DEFAULTS, function (o) {
     o.UPDATED_AT = nowIso_();
   });
-
   // 3. statutory config: version existing rows, then add missing keys
   var stat = ensureSheet(TABS.STATUTORY_CONFIG);
   var fill = [];
@@ -1027,7 +964,6 @@ function hrosSetup() {
     o.VERSION = 1;
   });
   log.statutoryRowsVersioned = fill.length;
-
   // 4. PT exemptions seed
   var pt = ensureSheet(TABS.PT_EXEMPTIONS);
   var haveEmp = {};
@@ -1038,7 +974,6 @@ function hrosSetup() {
   });
   appendObjects(pt, seed);
   log.ptSeeded = seed.map(function (s) { return s.EMP_ID; });
-
   // 5. category config: seed the four built-in categories when the tab has no rows (APPROVED_BY blank: the owner signs off)
   var cc = ensureSheet(TABS.PAYROLL_CATEGORY_CONFIG);
   if (!readObjects(cc).length) {
@@ -1046,7 +981,6 @@ function hrosSetup() {
     log.categoriesSeeded = CATEGORY_DEFAULTS.map(function (r) { return r.CATEGORY_CODE; });
   }
   categoryConfigReset_();
-
   // 6. data validation
   specs.forEach(function (sp) {
     (sp.validations || []).forEach(function (v) {
@@ -1054,7 +988,6 @@ function hrosSetup() {
       log.validations.push(sp.name + '.' + v[0]);
     });
   });
-
   // 7. protect the append-only ledger and the statutory-ID tab (idempotent); the extra editors are the approvers who write
   //    through the menu (a script run by a non-editor cannot write a protected tab)
   var ctl = readControlMap();
@@ -1067,7 +1000,6 @@ function hrosSetup() {
       log.protectedTabs.push(sp.name);
     }
   });
-
   // 7a. protect the dynamic form-response tabs too (created by Google Forms, never by hrosSetup, so they are not in
   //     the registry above): the daily/monthly attendance raw tabs, OT / canteen / efficiency / advance-loan responses.
   //     Google Forms writes responses as a system process, not subject to sheet edit protection, so this is safe.
@@ -1083,7 +1015,12 @@ function hrosSetup() {
       log.protectedTabs.push(name);
     });
   })();
-
+  // 7aa. RUN_PAYROLL control tab (dropdowns, checklist, image buttons, protection except the two input cells); idempotent
+  try {
+    log.runPayroll = runPayroll_setup_(ctl);
+    if (log.runPayroll.created) log.createdTabs.push(TABS.RUN_PAYROLL);
+    log.runPayroll.notes.forEach(function (n) { log.notes.push(n); });
+  } catch (eRun) { log.notes.push('RUN_PAYROLL: ' + String(eRun && eRun.message ? eRun.message : eRun)); }
   // 7b. remove the placeholder tab left by the clean-up script (only if it exists, is empty and is not the last tab)
   try {
     var tmp = ss.getSheetByName('_TEMP');
@@ -1092,7 +1029,6 @@ function hrosSetup() {
       log.notes.push('removed empty _TEMP tab');
     }
   } catch (e3) { log.notes.push('could not remove _TEMP: ' + String(e3 && e3.message ? e3.message : e3)); }
-
   // 8. tab order, then hide the sensitive tabs (the first tab is activated so no hidden tab is the active one)
   var otTab = String(ctl.OT_SOURCE_TAB || '').trim();
   log.notes = log.notes.concat(hrosOrderTabs_(ss, hrosTabOrder_(ss.getSheets().map(function (s) { return s.getName(); }), otTab)));
@@ -1106,11 +1042,9 @@ function hrosSetup() {
       if (typeof sheet.hideSheet === 'function') { sheet.hideSheet(); log.hidden.push(sp.name); }
     } catch (e2) { log.notes.push('could not hide ' + sp.name + ': ' + String(e2 && e2.message ? e2.message : e2)); }
   });
-
   audit('SETUP', '', '', log);
   return log;
 }
-
 /** Insert one PAYROLL_PERIOD_CATEGORY row per ACTIVE category and the FEED_STATUS rows for a period if absent. */
 function prepareMonth(period) {
   guardPeriod_(period);
@@ -1124,7 +1058,6 @@ function prepareMonth(period) {
       NOTE: 'HR enters WORKING_DAYS for ' + period + '.' };
   });
   appendObjects(ppc, newP);
-
   var fs = ensureSheet(TABS.FEED_STATUS);
   var haveF = {};
   readObjects(fs).forEach(function (r) { haveF[normalizePeriod(r.PERIOD) + '|' + String(r.FEED).trim()] = true; });
@@ -1132,12 +1065,10 @@ function prepareMonth(period) {
     return { PERIOD: period, FEED: f, STATUS: 'OPEN' };
   });
   appendObjects(fs, newF);
-
   var res = { period: period, periodRowsAdded: newP.length, feedRowsAdded: newF.length };
   audit('PREPARE_MONTH', period, '', res);
   return res;
 }
-
 /** Mark a feed COMPLETE (or OPEN) for a period. Updates the FEED_STATUS row, creating it if absent. */
 function markFeedComplete(period, feed, note, status) {
   guardPeriod_(period);
@@ -1157,7 +1088,6 @@ function markFeedComplete(period, feed, note, status) {
   audit('FEED_' + status, period, '', feed + (note ? ' - ' + note : ''));
   return { period: period, feed: feed, status: status, by: user };
 }
-
 // ===== 10_Attendance.gs =====
 /**
  * 10_Attendance.gs - attendance logic. Pure functions first (Node-testable), sheet-touching entry points after.
@@ -1165,41 +1095,22 @@ function markFeedComplete(period, feed, note, status) {
  */
 var ATT_NUM_FIELDS = ['PRESENT_DAYS', 'PHYSICAL_PRESENT_DAYS', 'WEEK_OFF', 'PH', 'EL_AVAILED', 'CL_AVAILED',
   'SL_AVAILED', 'PAID_LEAVE_OTHER', 'ABSENT_LWP_DAYS'];
-
 // ================================================================ pure
-
 function attNum_(v) {
   if (v === '' || v == null) return 0;
   var n = Number(v);
   return isNaN(n) ? NaN : n;
 }
-
 function attEntryTime_(v) {
   if (v == null || v === '') return 0;
   if (Object.prototype.toString.call(v) === '[object Date]') return v.getTime();
   var t = Date.parse(String(v));
   return isNaN(t) ? 0 : t;
 }
-
-/** Parse DOJ. Date/ISO and d-Mon-yy / d-Mon-yyyy exact. dd/mm/yyyy: if ambiguous (both parts <= 12) take the EARLIER reading
- * (excludes fewer days -> more missing-date flags -> fail closed). Unparseable -> ''. */
+/** Parse DOJ. Date/ISO and d-Mon-yy(yy) exact; numeric slash/dash/dot dates are DD/MM/YYYY (day-first). Unparseable -> ''. */
 function parseDoj(v) {
-  if (v == null || v === '') return '';
-  var iso = toIsoDate(v);
-  if (iso) return iso;
-  var mon = parseDojMonthText_(v);
-  if (mon) return mon;
-  var m = /^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4})$/.exec(String(v).trim());
-  if (!m) return '';
-  var a = +m[1], b = +m[2], y = +m[3];
-  var cands = [];
-  if (b >= 1 && b <= 12 && a >= 1 && a <= 31) cands.push(y + '-' + pad2_(b) + '-' + pad2_(a)); // dd/mm
-  if (a >= 1 && a <= 12 && b >= 1 && b <= 31) cands.push(y + '-' + pad2_(a) + '-' + pad2_(b)); // mm/dd
-  if (!cands.length) return '';
-  cands.sort();
-  return cands[0];
+  return parseDojDayFirst_(v);
 }
-
 /**
  * Roster rule for joiners: is an employee with this DOJ_AS_SOURCE on the roster of a period ending at endIso?
  * Date / ISO are exact. dd/mm/yyyy is read as day-first; when the day-first and month-first readings would give
@@ -1228,11 +1139,9 @@ function dojRosterDecision(v, endIso) {
   var same = inc.every(function (x) { return x === inc[0]; });
   return same ? { include: inc[0], warn: '' } : { include: true, warn: 'AMBIGUOUS' };
 }
-
 /** EMPLOYEE_MASTER columns (first non-blank wins) that may hold a leaver's last working day. Absent column = no leavers. */
 var ATT_LWD_HEADERS = ['LAST_WORKING_DAY', 'LAST_WORKING_DATE', 'LWD_AS_SOURCE', 'DOL_AS_SOURCE', 'DATE_OF_LEAVING',
   'RELIEVING_DATE'];
-
 /** Raw last-working-day cell of an EMPLOYEE_MASTER row ('' when no such column / blank). */
 function masterLastWorkingDay_(r) {
   for (var i = 0; i < ATT_LWD_HEADERS.length; i++) {
@@ -1241,7 +1150,6 @@ function masterLastWorkingDay_(r) {
   }
   return '';
 }
-
 /**
  * Roster rule for LEAVERS (non-Active employees): included when the last working day is on or after the period start
  * (they were paid for part of the month). Date / ISO exact; dd/mm/yyyy day-first, and when the two readings disagree the
@@ -1267,7 +1175,6 @@ function leaverRosterDecision(v, startIso) {
   var any = inc.some(function (x) { return x; }), all = inc.every(function (x) { return x; });
   return { include: any, warn: any && !all ? 'AMBIGUOUS' : '', lwd: cands[0] };
 }
-
 /** Latest VALID row per KEY (EMP_ID|DATE) within period. Later ENTERED_AT wins; ties -> later array position. */
 function pickLatestValid(dailyRows, period) {
   var best = {};
@@ -1283,7 +1190,6 @@ function pickLatestValid(dailyRows, period) {
   });
   return best;
 }
-
 /** Given existing daily rows and new VALID rows, list existing VALID rows to mark SUPERSEDED. */
 function findSuperseded(existingRows, newRows) {
   var keys = {};
@@ -1297,7 +1203,6 @@ function findSuperseded(existingRows, newRows) {
   });
   return out;
 }
-
 /**
  * Aggregate daily rows into one monthly record per roster employee.
  * Days with no VALID record (on/after DOJ) are MISSING, never assumed present.
@@ -1337,10 +1242,8 @@ function aggregateDaily(dailyRows, period, roster, holidays, weeklyOff) {
     };
   });
 }
-
 /** True when the category's CALC_METHOD is PERMANENT_WORKER (no week-off component, worked <= working days ...). */
 function att_isWorker_(population) { return (categoryMethod(population) || population) === POP.PERMANENT_WORKER; }
-
 /** WORKED_DAYS. Workers exclude WEEK_OFF (matches Aug worker template); everyone else includes it. */
 function computeWorkedDays(record, population) {
   if (!isKnownPopulation(population)) throw new Error('Unknown population "' + population + '"');
@@ -1349,17 +1252,14 @@ function computeWorkedDays(record, population) {
   if (!att_isWorker_(population)) sum += n('WEEK_OFF');
   return sum;
 }
-
 function generatedValuesFromRecord(record) {
   var o = {};
   ATT_NUM_FIELDS.forEach(function (k) { o[k] = record[k]; });
   return o;
 }
-
 function attValuesEqual_(a, b) {
   return Math.abs(attNum_(a) - attNum_(b)) < 1e-9;
 }
-
 /**
  * Merge freshly generated values into an existing INPUT_ATTENDANCE row.
  * existing: row object or null. generated: {ATT_NUM_FIELDS...}.
@@ -1399,7 +1299,6 @@ function mergeGeneratedWithExisting(existing, generated) {
   return { action: 'OVERRIDE', values: kept, HR_OVERRIDE: 'Y', OVERRIDE_REASON: reason, needsReason: reason === '',
     GENERATED_VALUES_JSON: json };
 }
-
 /** Is there a paid holiday for the date at site? */
 function isPaidHoliday_(holidays, date, site) {
   return (holidays || []).some(function (h) {
@@ -1407,14 +1306,12 @@ function isPaidHoliday_(holidays, date, site) {
     return toIsoDate(h.DATE) === date && (s === site || s === 'ALL') && String(h.PAID).trim().toUpperCase() === 'Y';
   });
 }
-
 function isUnpaidHoliday_(holidays, date, site) {
   return (holidays || []).some(function (h) {
     var s = legacySite_(h.SITE || 'ALL');
     return toIsoDate(h.DATE) === date && (s === site || s === 'ALL') && String(h.PAID).trim().toUpperCase() !== 'Y';
   });
 }
-
 /**
  * Turn one parsed form response into ATTENDANCE_DAILY rows.
  * response: {date:'YYYY-MM-DD', marks:{EMP_ID: CODE}, ack:boolean, timestamp, sourceRef}
@@ -1460,7 +1357,6 @@ function normalizeAttendanceResponse(response, roster, holidays, site, weeklyOff
   });
   return out;
 }
-
 /** Fail-closed pre-approval check for one INPUT_ATTENDANCE row. Returns list of problems (empty = ok). */
 function validateAttendanceRowForApproval(row) {
   var problems = [];
@@ -1475,7 +1371,6 @@ function validateAttendanceRowForApproval(row) {
   if (/^MISSING_DATES/.test(String(row.REMARKS || ''))) problems.push('daily attendance has missing dates');
   return problems;
 }
-
 /**
  * Employee-level problems of one INPUT_ATTENDANCE row (shared by the readiness check and the engine so both hold the
  * same employees): [{code, message}]. Codes: ATTENDANCE_NOT_APPROVED, ATTENDANCE_INVALID_VALUE (blank PRESENT_DAYS,
@@ -1506,14 +1401,11 @@ function attendanceRowProblems(row, population, period) {
   }
   return out;
 }
-
 /** True when the INPUT_ATTENDANCE row comes from the monthly register (the pay source, DESIGN section 2). */
 function isRegisterRow_(row) {
   return !!row && String(row.SOURCE_REF == null ? '' : row.SOURCE_REF).trim().toUpperCase() === 'REGISTER';
 }
-
 // ================================================================ sheet-touching entry points
-
 function periodPopulationsOpen_(period) {
   var st = getPeriodStatusMap(period);
   var open = [], locked = [];
@@ -1522,7 +1414,6 @@ function periodPopulationsOpen_(period) {
   // isLocked(pop, empId): the population is LOCKED and the employee is not a held-and-unlocked one (see lockScope_)
   return { open: open, locked: locked, status: st, scope: scope, isLocked: scope.isLocked };
 }
-
 /**
  * Active roster from EMPLOYEE_MASTER (STATUS_AS_SOURCE = Active). Duplicate EMP_IDs kept once and reported.
  * With a period, employees whose DOJ is after the period end are left out (roster.joinersExcluded); an ambiguous or
@@ -1561,7 +1452,6 @@ function buildRoster(period, opts) {
   roster.dojWarnings = warnings;
   return roster;
 }
-
 function workingDaysFor_(period) {
   var map = {};
   readObjects(TABS.PAYROLL_PERIOD_CATEGORY).forEach(function (r) {
@@ -1569,7 +1459,6 @@ function workingDaysFor_(period) {
   });
   return map;
 }
-
 function existingAttendanceByEmp_(period) {
   var map = {}, dup = [];
   readObjects(TABS.INPUT_ATTENDANCE).forEach(function (r) {
@@ -1580,7 +1469,6 @@ function existingAttendanceByEmp_(period) {
   map.__dups = dup;
   return map;
 }
-
 /**
  * Keeps INPUT_ATTENDANCE.WORKING_DAYS equal to PAYROLL_PERIOD_CATEGORY.WORKING_DAYS (the value the engine really uses)
  * for the period's PENDING rows. APPROVED rows and LOCKED populations are never touched; a blank category value is
@@ -1602,7 +1490,6 @@ function refreshAttendanceWorkingDays_(period) {
   updateRows(TABS.INPUT_ATTENDANCE, updates);
   return updates.length;
 }
-
 /** Sept-style: pre-fill one PENDING row per active employee for HR to type counts into. Existing rows untouched. */
 function prepareMonthlyAttendance(period) {
   guardPeriod_(period);
@@ -1625,10 +1512,11 @@ function prepareMonthlyAttendance(period) {
   audit('ATT_PREPARE', period, '', res);
   return res;
 }
-
 /** Oct-onward: aggregate ATTENDANCE_DAILY into INPUT_ATTENDANCE. APPROVED rows never touched. */
 function generateMonthlyAttendance(period) {
   guardPeriod_(period);
+  if (!dailyFormsLiveForPeriod_(period)) throw new Error('Daily forms went live ' + toIsoDate(getControl('DAILY_REMINDER_FROM', '')).slice(0, 7) +
+    '; ' + period + ' is not generated from daily data - use prepareMonthlyAttendance / the monthly register');
   var pp = periodPopulationsOpen_(period);
   var daily = readObjects(TABS.ATTENDANCE_DAILY).filter(function (r) {
     return toIsoDate(r.DATE).slice(0, 7) === period;
@@ -1681,7 +1569,6 @@ function generateMonthlyAttendance(period) {
   audit('ATT_GENERATE', period, '', res);
   return res;
 }
-
 /** Bulk-approve PENDING rows of one population. Records the active user; refuses if identity unknown. */
 function approveAttendance(period, population) {
   guardPeriod_(period);
@@ -1722,7 +1609,6 @@ function approveAttendance(period, population) {
   audit('ATT_APPROVE', period, population, res);
   return res;
 }
-
 /**
  * Pure: one row of an attendance form-response tab (ATT_FORM_VFL_RAW) -> the parsed response {date, marks, ack,
  * timestamp, sourceRef} that normalizeAttendanceResponse expects. Column headers of a linked response sheet are
@@ -1762,7 +1648,6 @@ function parseAttendanceRawRow(headers, values, sheetName, rowNum) {
   });
   return out;
 }
-
 /** Normalise one parsed response and write it (rejects < MIN_PERIOD and LOCKED populations). */
 function ingestAttendanceResponse_(parsed, site) {
   var date = toIsoDate(parsed.date);
@@ -1788,9 +1673,7 @@ function ingestAttendanceResponse_(parsed, site) {
   return { valid: rows.filter(function (r) { return r.STATUS === 'VALID'; }).length,
     rejected: rows.filter(function (r) { return r.STATUS !== 'VALID'; }).length, superseded: sup.length };
 }
-
 // ================================================================ Pune daily form (one employee per response)
-
 /**
  * Pure: minutes-since-midnight of a time-of-day value (a Sheets Date cell carrying only a time, or text like
  * "8:00:00 AM" / "20:00"). null when unparseable.
@@ -1809,7 +1692,6 @@ function puneTimeMinutes_(v) {
   else if (h > 23) return null;
   return h * 60 + mi + se / 60;
 }
-
 /** Pure: readable "HH:mm" label for an informational OT_START/OT_END cell, or '' when blank/unparseable. */
 function puneOtTimeLabel_(v) {
   if (v == null || v === '') return '';
@@ -1818,7 +1700,6 @@ function puneOtTimeLabel_(v) {
   }
   return String(v).trim();
 }
-
 /**
  * Pure: OT hours between two time-of-day values, wrapping past midnight (the shift day runs 07:00 -> 07:00 the
  * next calendar day, so an OT End earlier than OT Start is an overnight span, not an error). '' when either side
@@ -1831,7 +1712,6 @@ function puneOtHoursInfo_(startVal, endVal) {
   if (diff <= 0) diff += 24 * 60;
   return Math.round((diff / 60) * 100) / 100;
 }
-
 /**
  * Pure: one response row of the redesigned Pune daily form (ATT_FORM_PUNE_RAW, one employee per response) ->
  * {date, empId, code, ack, otStart, otEnd, timestamp, sourceRef}. Header text is matched tolerantly (trimmed,
@@ -1859,7 +1739,6 @@ function parsePuneAttendanceRawRow(headers, values, sheetName, rowNum) {
     sourceRef: sheetName + '!' + rowNum
   };
 }
-
 /**
  * Pure: one parsed Pune response -> exactly one ATTENDANCE_DAILY row (REJECTED or VALID) for its EMP_ID + date.
  * One response is one employee's attendance for the shift-day in the Date column, so (unlike the VFL grid) the
@@ -1890,7 +1769,6 @@ function normalizePuneAttendanceResponse(parsed, roster) {
   if (DAILY_CODES.indexOf(code) < 0) return [row(empId, code, 'REJECTED', 'INVALID_CODE', otExtra)];
   return [row(empId, code, 'VALID', '', otExtra)];
 }
-
 /** Normalise + write one Pune response (rejects < MIN_PERIOD and LOCKED populations). Same "latest write for the
  * same EMP_ID + date wins" convention as the VFL grid (findSuperseded keys on EMP_ID|DATE) and as canteen/efficiency
  * (20_Feeds.gs feeds_latestPerKey_): a supervisor's correcting resubmission supersedes the earlier VALID row. */
@@ -1917,7 +1795,6 @@ function ingestPuneAttendanceResponse_(parsed) {
   return { valid: rows.filter(function (r) { return r.STATUS === 'VALID'; }).length,
     rejected: rows.filter(function (r) { return r.STATUS !== 'VALID'; }).length, superseded: sup.length };
 }
-
 // ===== 11_AttendanceForms.gs =====
 /**
  * 11_AttendanceForms.gs - daily attendance Google Forms (VFL Waluj plant, Pune office), roster refresh, trigger install.
@@ -1926,7 +1803,6 @@ var ATT_ROW_SEPARATOR = ' – '; // "EMP_ID – Name" (en dash with spaces)
 var ATT_GRID_TITLE_PREFIX = 'Attendance – ';
 var ATT_ACK_TEXT = 'All employees left blank were present (or on weekly off / holiday as per calendar)';
 var ATT_MAX_TRIGGERS = 5;
-
 /**
  * One daily form per SITE. `populations` are the built-in defaults; the forms use attFormPopulations_(site), the ACTIVE
  * categories of that site in PAYROLL_CATEGORY_CONFIG (so a new category shows up in the form of its site).
@@ -1937,12 +1813,9 @@ var ATT_FORM_DEFS = {
   PUNE: { site: 'PUNE', title: 'Daily Attendance – Pune', populations: ['PUNE_STAFF'],
     idKey: 'ATT_FORM_PUNE_ID', rawTab: 'ATT_FORM_PUNE_RAW' }
 };
-
 function attFormPopulations_(def) { return populationsOfSite(def.site); }
-
 /** Pure. */
 function formRowLabel(empId, name) { return String(empId).trim() + ATT_ROW_SEPARATOR + String(name || '').trim(); }
-
 /** Pure. Extracts EMP_ID before " – ". Returns null if the separator is absent. */
 function parseRowLabel(label) {
   var s = String(label == null ? '' : label);
@@ -1950,7 +1823,6 @@ function parseRowLabel(label) {
   if (i <= 0) return null;
   return { empId: s.slice(0, i).trim(), name: s.slice(i + ATT_ROW_SEPARATOR.length).trim() };
 }
-
 /** Pure. {DEPARTMENT: [rowLabel,...]} for the populations; duplicate EMP_IDs dropped; blank dept -> 'Unassigned'. */
 function groupRosterByDepartment(roster, populations) {
   var groups = {}, seen = {};
@@ -1963,11 +1835,9 @@ function groupRosterByDepartment(roster, populations) {
   Object.keys(groups).forEach(function (d) { groups[d].sort(); });
   return groups;
 }
-
 function addGridForDepartment_(form, dept, labels) {
   return form.addGridItem().setTitle(ATT_GRID_TITLE_PREFIX + dept).setRows(labels).setColumns(DAILY_CODES).setRequired(false);
 }
-
 function buildAttendanceForm_(def, roster) {
   var form = FormApp.create(def.title);
   form.setDescription('Mark only exceptions (absent, half day, leave, OD etc.). Leave everyone else blank.');
@@ -1979,9 +1849,7 @@ function buildAttendanceForm_(def, roster) {
   form.addCheckboxItem().setTitle(ATT_ACK_TEXT).setChoiceValues(['Confirmed']).setRequired(true);
   return form;
 }
-
 function sheetNames_(ss) { return ss.getSheets().map(function (s) { return s.getName(); }); }
-
 /**
  * Pure. Purely informational scan of a raw response header row: which non-blank header text appears more than
  * once, how many times, and at which 1-based columns. Never modifies anything - a repeated form edit/refresh can
@@ -1999,7 +1867,6 @@ function attFormDuplicateHeaders(headerRow) {
   return order.filter(function (t) { return cols[t].length > 1; })
     .map(function (t) { return { header: t, count: cols[t].length, columns: cols[t] }; });
 }
-
 /** Owner/HR only. Reads row 1 of the named raw tab and reports its duplicate headers; touches nothing else. */
 function checkAttFormDuplicateColumns_(tabName) {
   emp_requireUser_();
@@ -2010,7 +1877,6 @@ function checkAttFormDuplicateColumns_(tabName) {
   var headers = lc > 0 ? sheet.getRange(1, 1, 1, lc).getValues()[0] : [];
   return { tab: name, duplicates: attFormDuplicateHeaders(headers) };
 }
-
 /** Every form the create / refresh menu actions manage: the two daily forms and the two monthly days-present forms. */
 function attAllFormJobs_() {
   var jobs = [];
@@ -2018,7 +1884,6 @@ function attAllFormJobs_() {
   Object.keys(ATT_MONTHLY_FORM_DEFS).forEach(function (k) { jobs.push({ key: 'MONTHLY_' + k, def: ATT_MONTHLY_FORM_DEFS[k], monthly: true }); });
   return jobs;
 }
-
 function createAttendanceForms() {
   var ss = getSpreadsheet_();
   var roster = buildRoster(undefined, { asOf: nowIso_().slice(0, 10) });
@@ -2045,7 +1910,6 @@ function createAttendanceForms() {
   audit('ATT_FORMS_CREATE', '', '', res);
   return res;
 }
-
 /** Rebuild grid rows per department from the active master. Existing grids updated in place, new depts added
  * (before the checkbox), grids for departments with no active employees deleted. Never touches responses. */
 function refreshAttendanceFormRosters() {
@@ -2079,11 +1943,8 @@ function refreshAttendanceFormRosters() {
   audit('ATT_FORMS_REFRESH', '', '', res);
   return res;
 }
-
 // ================================================================ one spreadsheet-level form-submit trigger
-
 var HROS_SUBMIT_HANDLER = 'hrosOnFormSubmit';
-
 /** Response tab -> handler key. Tabs not listed are ignored. The OT source tab is resolved dynamically (see routeFormSubmit). */
 var HROS_FORM_ROUTES = {
   ATT_FORM_VFL_RAW: 'ATT_VFL',
@@ -2094,7 +1955,6 @@ var HROS_FORM_ROUTES = {
   EFFICIENCY_FORM_RESPONSES: 'EFFICIENCY',
   OT_FORM_RESPONSES: 'OT'
 };
-
 /**
  * Pure. otTabName = the local OT source tab currently in use (e.g. a renamed response tab), or '' when none.
  * advTabName = the local Advance/Loan source tab currently in use (22_Advance.gs), or '' when none.
@@ -2106,7 +1966,6 @@ function routeFormSubmit(sheetName, otTabName, advTabName) {
   if (n && advTabName && n === String(advTabName).trim()) return 'ADVANCE_LOAN';
   return null;
 }
-
 /**
  * The ONE installable onFormSubmit trigger (spreadsheet level, no form IDs needed). Routes by the name of the sheet
  * the response landed in: daily attendance (VFL / Pune raw tabs), the OT source tab (syncOtFromForm for the
@@ -2164,7 +2023,6 @@ function hrosOnFormSubmit(e) {
     lock.releaseLock();
   }
 }
-
 /**
  * Pure: is the single trigger needed? existing = [{handler}]. Foreign triggers are only counted, never touched.
  * Throws if creating it would exceed maxTriggers.
@@ -2176,7 +2034,6 @@ function planFormSubmitTrigger(existing, maxTriggers) {
   if (existing.length + 1 > max) throw new Error('Trigger limit: ' + existing.length + ' existing + 1 new exceeds ' + max);
   return { create: true, present: 0, total: existing.length + 1 };
 }
-
 /** Idempotent. Creates the single spreadsheet onFormSubmit trigger if missing; never deletes or edits other triggers. */
 function installTriggers() {
   var all = ScriptApp.getProjectTriggers().map(function (t) { return { handler: t.getHandlerFunction() }; });
@@ -2192,9 +2049,7 @@ function installTriggers() {
   audit('TRIGGERS_INSTALL', '', '', res);
   return res;
 }
-
 // ================================================================ monthly days-present forms (feed registerApply_)
-
 var ATT_MONTHLY_FORM_DEFS = {
   VFL: { site: 'VFL', title: 'Monthly Attendance – VFL Waluj', idKey: 'ATT_MONTHLY_VFL_ID', rawTab: 'ATT_MONTHLY_VFL_RAW' },
   PUNE: { site: 'PUNE', title: 'Monthly Attendance – Pune', idKey: 'ATT_MONTHLY_PUNE_ID', rawTab: 'ATT_MONTHLY_PUNE_RAW' }
@@ -2208,14 +2063,11 @@ var ATT_MONTHLY_EXCL = 'Excluding weekly offs';
 var ATT_MONTHLY_INCL = 'Including weekly offs';
 var ATT_MONTHLY_SECTION_PREFIX = 'Department – ';
 var ATT_MONTHLY_REMARKS_TITLE = 'Remarks';
-
 function monthlyPopulations_(def) { return populationsOfSite(def.site); }
-
 function monthlyModeTitle_(pop) {
   var e = categoryEntry(pop);
   return ATT_MONTHLY_MODE_PREFIX + (e ? e.displayName : pop) + ATT_MONTHLY_MODE_SUFFIX;
 }
-
 /** Periods HR can still enter: >= the minimum period with at least one population not LOCKED (latest first). Fallback: this and last month. */
 function monthlyOpenPeriods_() {
   var min = getMinPeriod(), open = {};
@@ -2237,21 +2089,17 @@ function monthlyOpenPeriods_() {
   }
   return list.sort().reverse();
 }
-
 function attMonthlyTextItem_(form, label) {
   var v = FormApp.createTextValidation().requireNumberBetween(0, 31).setHelpText('0 to 31, halves allowed').build();
   return form.addTextItem().setTitle(label).setRequired(false).setValidation(v);
 }
-
 function attMonthlySection_(form, dept, labels) {
   form.addPageBreakItem().setTitle(ATT_MONTHLY_SECTION_PREFIX + dept);
   labels.forEach(function (l) { attMonthlyTextItem_(form, l); });
 }
-
 function attMonthlyModeItem_(form, pop) {
   return form.addMultipleChoiceItem().setTitle(monthlyModeTitle_(pop)).setChoiceValues([ATT_MONTHLY_EXCL, ATT_MONTHLY_INCL]).setRequired(true);
 }
-
 function buildMonthlyAttendanceForm_(def, roster) {
   var form = FormApp.create(def.title);
   // VERIFIED = signed-in Google account; a typed-in email would let anyone pose as HR.
@@ -2271,7 +2119,6 @@ function buildMonthlyAttendanceForm_(def, roster) {
   form.addParagraphTextItem().setTitle(ATT_MONTHLY_REMARKS_TITLE).setRequired(false);
   return form;
 }
-
 /** Reads the layout of a monthly form: section page breaks, employee items, the Remarks item. */
 function attMonthlyLayout_(form) {
   var items = form.getItems(), L = { sections: {}, emps: [], remarksIdx: items.length, firstBreak: items.length, modeTitles: {}, count: items.length };
@@ -2295,7 +2142,6 @@ function attMonthlyLayout_(form) {
   names.forEach(function (n, j) { L.sections[n].endIdx = j + 1 < names.length ? L.sections[names[j + 1]].breakIdx : L.remarksIdx; });
   return L;
 }
-
 /** Month choices rebuilt; new roster employees added to their department section (created if needed); employees no longer on the roster removed. */
 function refreshMonthlyForm_(k, def, form, roster, res) {
   var pops = monthlyPopulations_(def), groups = groupRosterByDepartment(roster, pops);
@@ -2340,7 +2186,6 @@ function refreshMonthlyForm_(k, def, form, roster, res) {
   Object.keys(fin.sections).forEach(function (d) { if (!fin.sections[d].count) form.deleteItem(fin.sections[d].breakItem); });
   res.updated.push(k);
 }
-
 /**
  * Pure. One row of a monthly response tab -> {email, period, includesWO:{POP:'Y'|'N'}, entries:[{empId, days}], remarks, errors:[]}.
  * Only non-blank number cells whose header parses as "EMP_ID – Name" become entries.
@@ -2348,6 +2193,7 @@ function refreshMonthlyForm_(k, def, form, roster, res) {
 function parseMonthlyAttendanceRow(headers, values) {
   var out = { email: '', period: '', includesWO: {}, entries: [], remarks: '', errors: [] };
   var cats = categoryList();
+  var modeSeen = {}; // code -> 'Y' | 'N' | '' (blank); duplicate headers must not let a blank cell overwrite an answer
   (headers || []).forEach(function (h, i) {
     var title = String(h == null ? '' : h).trim(), v = values[i];
     var sv = v == null ? '' : (typeof v === 'string' ? v.trim() : v);
@@ -2359,7 +2205,11 @@ function parseMonthlyAttendanceRow(headers, values) {
       var nm = title.slice(ATT_MONTHLY_MODE_PREFIX.length, title.length - ATT_MONTHLY_MODE_SUFFIX.length).trim().toLowerCase();
       cats.forEach(function (c) {
         if (c.displayName.toLowerCase() === nm || c.code.toLowerCase() === nm) {
-          out.includesWO[c.code] = String(sv).trim().toLowerCase() === ATT_MONTHLY_INCL.toLowerCase() ? 'Y' : 'N';
+          var mode = String(sv).trim() === '' ? '' : (String(sv).trim().toLowerCase() === ATT_MONTHLY_INCL.toLowerCase() ? 'Y' : 'N');
+          if (!(c.code in modeSeen) || modeSeen[c.code] === '') modeSeen[c.code] = mode;
+          else if (mode !== '' && mode !== modeSeen[c.code]) {
+            out.errors.push('Conflicting answers to "' + title + '" for ' + c.displayName + ' - answer it once, or give the same answer both times');
+          }
         }
       });
       return;
@@ -2367,10 +2217,10 @@ function parseMonthlyAttendanceRow(headers, values) {
     var pr = parseRowLabel(title);
     if (pr && sv !== '') out.entries.push({ empId: pr.empId, days: sv });
   });
+  Object.keys(modeSeen).forEach(function (code) { out.includesWO[code] = modeSeen[code] === 'Y' ? 'Y' : 'N'; });
   if (!out.period) out.errors.push('Payroll month is missing or not recognised');
   return out;
 }
-
 /** Pure. Plain-text result mail. out = {ok, period, reason, res}. */
 function monthlyResultEmail_(out) {
   var lines = [], r = out.res || {};
@@ -2396,7 +2246,6 @@ function monthlyResultEmail_(out) {
   }
   return { subject: 'HR OS – monthly attendance ' + (out.period || '') + ' – ' + (out.ok ? 'saved' : 'NOT saved'), body: lines.join('\n') };
 }
-
 /** Authorises the respondent, applies the entries through registerApply_ (all-or-nothing), audits and mails the result. Never throws for a bad submission. */
 function processMonthlyAttendanceSubmit_(parsed, e, sourceRef, formSite) {
   var email = String(parsed.email || '').trim();
@@ -2437,7 +2286,6 @@ function processMonthlyAttendanceSubmit_(parsed, e, sourceRef, formSite) {
   }
   return out;
 }
-
 // ===== 12_Register.gs =====
 /**
  * 12_Register.gs - monthly attendance register (DESIGN section 2, "Monthly attendance register").
@@ -2451,27 +2299,21 @@ function processMonthlyAttendanceSubmit_(parsed, e, sourceRef, formSite) {
 var REGISTER_SOURCE_REF = 'REGISTER';
 var REGISTER_COLUMNS = ['REGISTER_DAYS_PRESENT', 'REGISTER_INCLUDES_WO', 'ENTERED_BY', 'GENERATED_VALUES_JSON', 'HR_OVERRIDE',
   'OVERRIDE_REASON', 'ROW_KEY', 'PHYSICAL_PRESENT_DAYS', 'ABSENT_LWP_DAYS'];
-
 // ================================================================ pure
-
 function reg_r2_(x) { return Math.round(x * 100) / 100; }
-
 /** ISO dates of the period that fall on the weekly-off weekday. */
 function weeklyOffDatesInMonth(period, weeklyOffDay) {
   return enumerateDates(period).filter(function (d) { return weekdayOf(d) === weeklyOffDay; });
 }
-
 /** ISO dates of the period that are PAID holidays for the site (HOLIDAY_CALENDAR PAID=Y, SITE = site or ALL). */
 function paidHolidayDatesInMonth(period, holidays, site) {
   return enumerateDates(period).filter(function (d) { return isPaidHoliday_(holidays, d, site); });
 }
-
 function reg_leaveNum_(v) {
   if (v === '' || v == null) return 0;
   var n = Number(v);
   return isNaN(n) ? NaN : n;
 }
-
 /**
  * Pure. Turns the ONE number HR enters per employee into every INPUT_ATTENDANCE component.
  *  WEEK_OFF = weekly-off weekdays of the month for the site, minus dates that are paid holidays (workers: 0, the worker
@@ -2565,7 +2407,6 @@ function deriveMonthlyAttendance(registerDays, includesWO, population, period, s
   out.ok = true;
   return out;
 }
-
 /**
  * Pure. Replaces the physical days of a derived record with HR's owner-approved dispute decision (OD days stay
  * additive to PRESENT_DAYS) and re-checks the month total. Returns a new object.
@@ -2584,7 +2425,6 @@ function applyPhysicalOverride(derived, decidedDays, population, period) {
   }
   return d;
 }
-
 /** Pure. The INPUT_ATTENDANCE cells for a derived record ({field: value}); snapshot goes to GENERATED_VALUES_JSON. */
 function registerValuesFromDerived(d, enteredBy, enteredAt) {
   var snap = {};
@@ -2606,14 +2446,11 @@ function registerValuesFromDerived(d, enteredBy, enteredAt) {
   v.OVERRIDE_REASON = '';
   return v;
 }
-
 var AUTO_ATTENDANCE_REF = 'AUTO_FULL_ATTENDANCE';
-
 /** True for the in-memory row made by autoFullAttendanceRows (never written to the sheet). */
 function isAutoAttendanceRow_(row) {
   return !!row && String(row.SOURCE_REF == null ? '' : row.SOURCE_REF).trim() === AUTO_ATTENDANCE_REF;
 }
-
 /**
  * Pure. One APPROVED attendance row (as if typed in the register) for each roster employee in autoIds that has NO
  * INPUT_ATTENDANCE row for the period; HR's own row always wins. The values come from deriveMonthlyAttendance with
@@ -2652,7 +2489,6 @@ function autoFullAttendanceRows(period, roster, existingRows, autoIds, holidays,
   });
   return out;
 }
-
 /** Pure. Latest period >= minPeriod with a population that is not LOCKED; else todayPeriod (if >= min); else minPeriod. */
 function pickDefaultRegisterPeriod(periodCatRows, minPeriod, todayPeriod) {
   var open = {};
@@ -2665,7 +2501,6 @@ function pickDefaultRegisterPeriod(periodCatRows, minPeriod, todayPeriod) {
   if (ps.length) return ps[ps.length - 1];
   return todayPeriod && todayPeriod >= minPeriod ? todayPeriod : minPeriod;
 }
-
 /** Pure. Who may submit the register: HR approver, owner, or REGISTER_ENTRY_EMAILS (comma separated). Unknown user: never. */
 function registerUserAllowed(user, hrEmail, ownerEmail, extraCsv) {
   var u = String(user == null ? '' : user).trim().toLowerCase();
@@ -2673,7 +2508,6 @@ function registerUserAllowed(user, hrEmail, ownerEmail, extraCsv) {
   var list = [hrEmail, ownerEmail].concat(String(extraCsv == null ? '' : extraCsv).split(/[,;\s]+/));
   return list.some(function (e) { return String(e == null ? '' : e).trim().toLowerCase() === u; });
 }
-
 /**
  * Pure. Sites the user may enter days present for: 'ALL' (HR approver, owner, REGISTER_ENTRY_EMAILS) or an array of site codes
  * (union of the sites whose REGISTER_ENTRY_EMAILS_<SITE> lists the user; [] = not allowed). ctl = the PAYROLL_CONTROL map.
@@ -2688,7 +2522,6 @@ function registerAllowedSites(user, ctl) {
   });
   return sites;
 }
-
 /**
  * Pure. Validates submitted entries against the roster: each {empId, days}. Blank days = not entered (skipped).
  * Returns {entries:[{empId, days}], notEntered:[ids], errors:[text]}; any error means nothing may be written.
@@ -2712,9 +2545,7 @@ function validateRegisterEntries(rawEntries, rosterMap, period) {
   });
   return out;
 }
-
 // ================================================================ sheet-touching
-
 /** Throws unless the active user may run the register (HR approver / owner / REGISTER_ENTRY_EMAILS[_<SITE>]). Returns {email, sites}. */
 function register_requireUser_() {
   var user = approval_userEmail_();
@@ -2726,13 +2557,11 @@ function register_requireUser_() {
   }
   return { email: user, sites: sites };
 }
-
 function register_requireColumns_() {
   var headers = getHeaders(resolveSheet_(TABS.INPUT_ATTENDANCE));
   var missing = REGISTER_COLUMNS.filter(function (c) { return headers.indexOf(c) < 0; });
   if (missing.length) throw new Error('INPUT_ATTENDANCE lacks column(s) ' + missing.join(', ') + ' (run HR OS > Setup)');
 }
-
 /** Everything the register needs for a period, read once. */
 function register_ctx_(period) {
   var roster = withoutAutoAttendance_(buildRoster(period), autoFullAttendanceIdSet_()), rosterMap = {};
@@ -2745,19 +2574,16 @@ function register_ctx_(period) {
     leaveByEmp: leaveByEmp(leaveRows, period), workingDays: workingDaysFor_(period),
     lockedPops: pp.locked, isLocked: pp.isLocked, existing: existingAttendanceByEmp_(period) };
 }
-
 function register_derive_(ctx, emp, registerDays, includesWO) {
   return deriveMonthlyAttendance(registerDays, includesWO, emp.PAYROLL_CATEGORY, ctx.period, emp.SITE, ctx.holidays,
     ctx.weeklyOff[emp.SITE], ctx.leaveByEmp[emp.EMP_ID] || {});
 }
-
 function register_remarks_(existingRemarks, d) {
   var old = String(existingRemarks == null ? '' : existingRemarks);
   if (old !== '' && !/^(MISSING_DATES|REGISTER)/.test(old)) return null; // keep HR's own note
   var codes = d.warnings.map(function (w) { return w.code; }).concat(d.exceptions.map(function (e) { return e.code; }));
   return codes.length ? 'REGISTER: ' + codes.join(',') : 'REGISTER';
 }
-
 /**
  * Data for the page: {period, daysInMonth, defaultPeriod, populations:[{population, includesWO:'Y'|'N'}],
  * employees:[{empId, name, department, population, days, state:'OPEN'|'APPROVED'|'LOCKED'}]}.
@@ -2793,7 +2619,6 @@ function registerLoad(period) {
     .map(function (pop) { return { population: pop, includesWO: (incBy[pop].Y > 0 && incBy[pop].N === 0) ? 'Y' : 'N' }; });
   return { period: p, daysInMonth: daysInMonth(p), defaultPeriod: def, populations: pops, employees: employees };
 }
-
 /**
  * Writes INPUT_ATTENDANCE for PENDING rows only (APPROVED rows and LOCKED populations are reported, never written).
  * payload = {period, includesWO:{POPULATION:'Y'|'N'}, entries:[{empId, days}]}. Nothing is written when any entry is invalid.
@@ -2805,7 +2630,6 @@ function registerSubmit(payload) {
   var who = register_requireUser_();
   return registerApply_(period, payload.includesWO || {}, payload.entries, who.email, who.sites);
 }
-
 /**
  * Shared core of the register dialog and the monthly Google Forms: no user lookup (the caller has already authorised `user`).
  * Throws (nothing written) on a bad period, missing columns or any invalid entry.
@@ -2859,7 +2683,6 @@ function registerApply_(period, includesWOMap, entries, user, allowedSites) {
     exceptions: res.exceptions.map(function (x) { return x.EMP_ID + ':' + x.code; }), includesWO: incMap });
   return res;
 }
-
 /**
  * Re-derives the register rows of a period from their stored REGISTER_DAYS_PRESENT / REGISTER_INCLUDES_WO with the CURRENT
  * approved leave (called after every leave sync). PENDING rows are rewritten when a component changed; a row whose
@@ -2896,7 +2719,6 @@ function refreshRegisterAttendance_(period) {
   if (updates.length || stale.length) audit('REGISTER_REFRESH', period, '', res);
   return res;
 }
-
 // ===== 13_RegisterPage.gs =====
 /**
  * 13_RegisterPage.gs - the HTML page of the monthly attendance register and its entry points.
@@ -2966,22 +2788,18 @@ function registerPageHtml_() {
     '</script></body></html>'
   ].join('\n');
 }
-
 /** Web-app entry (only used when the script is deployed as a web app). */
 function doGet(e) {
   return HtmlService.createHtmlOutput(registerPageHtml_()).setTitle('HR OS - Monthly attendance register');
 }
-
 /** Menu entry: the register as a modal dialog of the spreadsheet (no deployment needed). */
 function registerOpenDialog() {
   var out = HtmlService.createHtmlOutput(registerPageHtml_()).setWidth(980).setHeight(720);
   SpreadsheetApp.getUi().showModalDialog(out, 'Monthly attendance register');
   return null;
 }
-
 /** google.script.run: page data. */
 function registerApiLoad(period) { return JSON.parse(JSON.stringify(registerLoad(period))); }
-
 /** google.script.run: submit. Serialised with the script lock so two submissions cannot interleave. */
 function registerApiSubmit(payload) {
   var lock = LockService.getScriptLock();
@@ -2992,7 +2810,6 @@ function registerApiSubmit(payload) {
     lock.releaseLock();
   }
 }
-
 // ===== 14_Employees.gs =====
 /**
  * 14_Employees.gs - HR-only "Add or update employee" and "Mark employee exit" (modal dialog, no Google Form, so the
@@ -3016,11 +2833,8 @@ var EMP_OT_METHODS = ['DAILY_RATE_DIV_8_X_OT_HOURS', 'MONTHLY_GROSS_DIV_WORKING_
   'BLOCK_NONZERO_OT_UNTIL_ACCOUNTS_CONFIRM'];
 var EMP_PAY_BASES = ['DAILY_RATE', 'MONTHLY_GROSS_PRORATED'];
 var EMP_DIALOG_SOURCE = 'HR_OS_DIALOG';
-
 // ================================================================ pure
-
 function emp_str_(v) { return String(v == null ? '' : v).trim(); }
-
 /** Number of a form field: blank -> 0; anything not a finite number -> NaN. */
 function emp_num_(v) {
   if (v === '' || v == null) return 0;
@@ -3028,7 +2842,6 @@ function emp_num_(v) {
   var n = Number(String(v).replace(/,/g, '').trim());
   return isFinite(n) ? n : NaN;
 }
-
 /** 'YYYY-MM-DD' (date input) or 'dd/mm/yyyy' -> ISO date, '' when it is not a real date. */
 function emp_isoDate_(v) {
   var s = emp_str_(v), y, m, d;
@@ -3038,12 +2851,9 @@ function emp_isoDate_(v) {
   if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return '';
   return y + '-' + pad2_(m) + '-' + pad2_(d);
 }
-
 /** ISO date -> 'dd/mm/yyyy' (the text format DOJ_AS_SOURCE uses, read day-first by the roster rule). */
 function emp_dojText_(iso) { return iso.slice(8, 10) + '/' + iso.slice(5, 7) + '/' + iso.slice(0, 4); }
-
 function emp_components_(method) { return method === 'PERMANENT_WORKER' ? EMP_COMPONENTS_WORKER : EMP_COMPONENTS_STAFF; }
-
 /**
  * Pure. SALARY_STRUCTURE values from the dialog's salary section.
  * salary = {BASIC, HRA, CONVEYANCE, EDUCATION, MEDICAL, PRO_DEV, COMMUNICATION, UNIFORM, WASHING, heat (150|0|true|false),
@@ -3076,7 +2886,6 @@ function emp_salaryValues(method, salary) {
   values.FIXED_GROSS_PM_AS_SOURCE_INR = fg;
   return { errors: errors, values: values, fixedGross: fg };
 }
-
 /** Pure. PAYROLL_RATE_PROFILE values from the dialog's rate section {payBasis, rate, monthlyGross, otMethod}. */
 function emp_rateValues(method, rate) {
   var errors = [], r = rate || {}, values = {};
@@ -3097,7 +2906,6 @@ function emp_rateValues(method, rate) {
   values.PAY_BASIS = basis; values.OT_METHOD = ot;
   return { errors: errors, values: values };
 }
-
 /** Pure. Statutory IDs from the dialog: {fields:{UAN,ESI_NO,PAN,BANK_NAME,BANK_ACCOUNT,IFSC}} of the non-blank ones, errors, warnings. */
 function emp_idValues(ids) {
   var i = ids || {}, out = { fields: {}, errors: [], warnings: [] };
@@ -3113,7 +2921,6 @@ function emp_idValues(ids) {
   if (out.fields.BANK_ACCOUNT && !/^\d{6,20}$/.test(out.fields.BANK_ACCOUNT)) out.warnings.push('Bank account is normally 6-20 digits');
   return out;
 }
-
 /**
  * Pure. Validates the whole dialog payload. ctx = {mode:'ADD'|'UPDATE', category: config entry of the chosen category (or
  * null), master: existing EMPLOYEE_MASTER rows of the EMP_ID, latestPay: the latest existing row of the pay tab for the
@@ -3146,7 +2953,6 @@ function empValidateInput(input, ctx) {
   }
   var site = emp_str_(inp.site).toUpperCase();
   if (cat && site && site !== cat.site) warnings.push('Site ' + site + ' differs from the category site ' + cat.site + ' (the category site is used)');
-
   // pay section
   var pay = null;
   var oldCat = existing.length ? emp_str_(existing[0].PAYROLL_CATEGORY) : '';
@@ -3189,7 +2995,6 @@ function empValidateInput(input, ctx) {
   ids.warnings.forEach(function (w) { warnings.push(w); });
   return { errors: errors, warnings: warnings, mode: mode, empId: empId, master: master, pay: pay, ids: ids.fields, catChanged: !!catChanged };
 }
-
 /**
  * Pure. Validates an exit. ctx = {master: rows of the EMP_ID}. Returns {errors, lwd (ISO), row (the master row to update)}.
  * The last working day cannot be before the date of joining; an already-exited employee may have the date corrected.
@@ -3219,9 +3024,7 @@ function empValidateExit(empId, lastWorkingDay, ctx) {
   }
   return { errors: errors, lwd: lwd, row: target };
 }
-
 // ================================================================ sheet-touching
-
 /** Throws unless the runner is HR_APPROVER_EMAIL or OWNER_APPROVER_EMAIL. Returns the email. */
 function emp_requireUser_() {
   var user = approval_userEmail_();
@@ -3232,19 +3035,16 @@ function emp_requireUser_() {
   }
   return user;
 }
-
 function emp_masterRows_(empId) {
   var want = emp_str_(empId).toLowerCase();
   return readObjects(TABS.EMPLOYEE_MASTER).filter(function (r) { return emp_str_(r.EMP_ID).toLowerCase() === want; });
 }
-
 function emp_requireColumns_(tab, cols) {
   var headers = getHeaders(resolveSheet_(tab));
   var missing = cols.filter(function (c) { return headers.indexOf(c) < 0; });
   if (missing.length) throw new Error(tab + ' lacks column(s) ' + missing.join(', ') + ' (run HR OS > Setup > Run setup)');
   return headers;
 }
-
 /** Latest row of an EMP_ID in a pay tab by EFFECTIVE_FROM (blank = oldest), ties later row. */
 function emp_latestPay_(rows) {
   var best = null;
@@ -3254,13 +3054,11 @@ function emp_latestPay_(rows) {
   });
   return best ? best.row : null;
 }
-
 function emp_payRowsOf_(tab, empId) {
   var want = emp_str_(empId).toLowerCase();
   if (!getSheet(tab)) return [];
   return readObjects(tab).filter(function (r) { return emp_str_(r.EMP_ID).toLowerCase() === want; });
 }
-
 /** Refresh the daily-form rosters after a joiner / leaver; never fails the save. Returns a short note. */
 function emp_refreshRosters_() {
   try {
@@ -3270,7 +3068,6 @@ function emp_refreshRosters_() {
     return { ok: false, note: 'form rosters not refreshed (run HR OS > Setup > Refresh form rosters): ' + String(e && e.message ? e.message : e) };
   }
 }
-
 /** Upserts the statutory IDs of one employee into EMPLOYEE_STATUTORY_IDS (the only tab that holds them). Returns fields written. */
 function emp_writeStatutoryIds_(empId, fields) {
   var names = Object.keys(fields);
@@ -3283,7 +3080,6 @@ function emp_writeStatutoryIds_(empId, fields) {
   else { var o = { EMP_ID: empId }; names.forEach(function (n) { o[n] = fields[n]; }); appendObjects(sheet, [o], { textHeaders: text }); }
   return names.length;
 }
-
 /**
  * Save the dialog: Add (new EMP_ID) or Update. Nothing is written when validation fails. payload: see empValidateInput
  * (mode, empId, name, email, doj, category, department, designation, site, effectiveMonth, salary | rate, ids).
@@ -3314,7 +3110,6 @@ function empSave(payload) {
   var today = nowIso_().slice(0, 10);
   var res = { ok: true, mode: mode, empId: empId, category: cat.code, changed: [], salary: null, statutoryFieldsWritten: 0,
     warnings: v.warnings, pendingHrApproval: false };
-
   // 1. EMPLOYEE_MASTER
   if (mode === 'ADD') {
     var row = { EMP_ID: empId, EMPLOYEE_NAME: v.master.EMPLOYEE_NAME, PAYROLL_CATEGORY: cat.code, STATUS_AS_SOURCE: 'Active' };
@@ -3339,7 +3134,6 @@ function empSave(payload) {
     if (v.pay && !v.pay.unchanged && has('VALIDATION_STATE')) { vals.VALIDATION_STATE = 'PENDING_HR_APPROVAL'; res.pendingHrApproval = true; }
     if (Object.keys(vals).length) updateRows(TABS.EMPLOYEE_MASTER, [{ row: cur._row, values: vals }], { textHeaders: ['DOJ_AS_SOURCE'] });
   }
-
   // 2. new effective-dated pay row (older rows are never touched)
   if (v.pay && v.pay.unchanged) res.salary = { added: false, note: 'numbers equal the latest row - no new row' };
   else if (v.pay) {
@@ -3359,17 +3153,14 @@ function empSave(payload) {
     res.salary = { added: true, tab: payTab, effectiveFrom: v.pay.effectiveFrom, versionState: 'PENDING' };
     res.pendingHrApproval = true;
   }
-
   // 3. statutory IDs: only ever into EMPLOYEE_STATUTORY_IDS (values are never returned, logged or audited)
   res.statutoryFieldsWritten = emp_writeStatutoryIds_(empId, v.ids);
-
   res.rosterRefresh = emp_refreshRosters_();
   audit(mode === 'ADD' ? 'EMPLOYEE_ADD' : 'EMPLOYEE_UPDATE', '', cat.code, { by: user, empId: empId, changed: res.changed,
     salaryRow: res.salary && res.salary.added ? 'PENDING effective ' + res.salary.effectiveFrom : 'none',
     statutoryFields: res.statutoryFieldsWritten, pendingHrApproval: res.pendingHrApproval });
   return res;
 }
-
 /**
  * Mark an employee's exit: LAST_WORKING_DAY is set and STATUS_AS_SOURCE becomes Non-Active. The roster keeps the employee
  * for every period up to the month of the last working day (leaver rule), then drops him; there is no automatic
@@ -3390,9 +3181,7 @@ function empMarkExit(empId, lastWorkingDay) {
   audit('EMPLOYEE_EXIT', '', emp_str_(v.row.PAYROLL_CATEGORY), { by: user, empId: res.empId, lastWorkingDay: v.lwd, previous: prev });
   return res;
 }
-
 var EMP_MONTHS_ = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-
 /**
  * Pure. Parses pasted bulk-exit lines: 'EMP_ID, DD-MM-YYYY' (also '/' separators, DD-Mon-YYYY, tab / comma / spaces between
  * the fields). Blank lines are ignored. Returns {rows:[{empId, lastWorkingDay (ISO)}], errors:[{line, text, reason}]}.
@@ -3423,7 +3212,6 @@ function empParseBulkExits(text) {
   });
   return { rows: rows, errors: errors };
 }
-
 /**
  * Bulk exit. apply=false: preview only (nothing written). apply=true: empMarkExit for every valid row under the script lock.
  * Returns {applied, done:[], skipped:[], errors:[]}; each entry {empId, lastWorkingDay, line?, note|reason}.
@@ -3462,7 +3250,6 @@ function empBulkExit(text, apply) {
   });
   return out;
 }
-
 /** Page data: active categories, departments already in use, the runner. No employee data. */
 function empLoad() {
   var user = emp_requireUser_();
@@ -3474,7 +3261,6 @@ function empLoad() {
       return { code: e.code, name: e.displayName, site: e.site, method: e.method, rateSource: e.rateSource };
     }) };
 }
-
 /**
  * Lookup for the dialog (update / exit): master fields, latest pay row values and, for the statutory IDs, only whether a
  * value is on file (never the value itself).
@@ -3505,9 +3291,7 @@ function empLookup(empId) {
   }
   return out;
 }
-
 // ================================================================ dialog page
-
 function empPageHtml_() {
   return [
     '<!DOCTYPE html><html><head><base target="_top"><meta charset="utf-8"><title>Employees</title>',
@@ -3549,7 +3333,7 @@ function empPageHtml_() {
     '<label>PAN</label><input id="pan" class="w" autocomplete="off"><label>Bank name</label><input id="bankName" class="w" autocomplete="off"><br>',
     '<label>Bank account</label><input id="bankAccount" class="w" autocomplete="off"><label>IFSC</label><input id="ifsc" class="w" autocomplete="off">',
     '<div class="note" id="idsNote"></div></fieldset></div>',
-    '<p><button id="save" type="button">Save</button><span class="note">New pay rows stay PENDING (employee on HOLD) until HR runs Payroll &gt; Approve salary structure.</span></p>',
+    '<p><button id="save" type="button">Save</button><span class="note">New pay rows stay PENDING (employee on HOLD) until HR runs Payroll > Approve salary structure.</span></p>',
     '<div id="msg"></div>',
     '<script>',
     'var LOADED_CAT="",CFG=null,STAFF=["BASIC","HRA","CONVEYANCE","EDUCATION","MEDICAL","PRO_DEV","COMMUNICATION","UNIFORM","WASHING"],WORKER=["BASIC","HRA","CONVEYANCE","EDUCATION","WASHING"];',
@@ -3592,7 +3376,6 @@ function empPageHtml_() {
     '</script></body></html>'
   ].join('\n');
 }
-
 /** Menu entry: the employee dialog (mode ADD, UPDATE or EXIT preselected). */
 function empOpenDialog(startMode) {
   emp_requireUser_();
@@ -3603,12 +3386,10 @@ function empOpenDialog(startMode) {
   SpreadsheetApp.getUi().showModalDialog(out, mode === 'EXIT' ? 'Mark employee exit' : 'Add or update employee');
   return null;
 }
-
 /** google.script.run: page data (categories, departments). */
 function empApiLoad() { return JSON.parse(JSON.stringify(empLoad())); }
 /** google.script.run: lookup (never returns statutory ID values). */
 function empApiLookup(empId) { return JSON.parse(JSON.stringify(empLookup(empId))); }
-
 function emp_locked_(fn) {
   var lock = LockService.getScriptLock();
   lock.waitLock(30000);
@@ -3618,7 +3399,6 @@ function emp_locked_(fn) {
 function empApiSave(payload) { return emp_locked_(function () { return empSave(payload); }); }
 /** google.script.run: exit. */
 function empApiExit(payload) { return emp_locked_(function () { return empMarkExit((payload || {}).empId, (payload || {}).lastWorkingDay); }); }
-
 // ===== 20_Feeds.gs =====
 /**
  * 20_Feeds.gs - Stage 2/3 feeds: OT, canteen, efficiency normalizers (pure mappers + thin entry points)
@@ -3636,11 +3416,8 @@ var FEEDS_CANTEEN_TAB = 'CANTEEN_FORM_RESPONSES';
 var FEEDS_EFFICIENCY_TAB = 'EFFICIENCY_FORM_RESPONSES';
 var FEEDS_OT_LOCAL_TAB = 'OT_FORM_RESPONSES';      // default local OT source (the OT form is linked into this spreadsheet)
 var FEEDS_OT_EXTERNAL_TAB = 'Form Responses 1';    // default tab name when an external source spreadsheet is configured
-
 // ================================================================ small pure helpers
-
 function feeds_norm_(h) { return String(h == null ? '' : h).toLowerCase().replace(/[^a-z0-9]/g, ''); }
-
 /**
  * Header row -> {normalizedHeader: lastIndex}. The LAST matching column wins when a header name repeats (a form
  * edited/refreshed more than once can leave stale earlier columns behind; Google Forms always appends the
@@ -3654,7 +3431,6 @@ function feeds_headerIndex_(headerRow, limit) {
   }
   return idx;
 }
-
 /** Find column by list of accepted normalized names; optional contains-fallback tokens. */
 function feeds_col_(idx, names, contains) {
   for (var i = 0; i < names.length; i++) if (names[i] in idx) return idx[names[i]];
@@ -3666,11 +3442,9 @@ function feeds_col_(idx, names, contains) {
   }
   return -1;
 }
-
 function feeds_cell_(row, i) { return (i >= 0 && i < row.length) ? row[i] : ''; }
 function feeds_str_(v) { return v == null ? '' : String(v).trim(); }
 function feeds_isDate_(v) { return Object.prototype.toString.call(v) === '[object Date]'; }
-
 function feeds_num_(v) {
   if (v === '' || v == null || typeof v === 'boolean' || feeds_isDate_(v)) return NaN;
   if (typeof v === 'number') return isFinite(v) ? v : NaN;
@@ -3678,22 +3452,17 @@ function feeds_num_(v) {
   if (!/^[-+]?(\d+\.?\d*|\.\d+)$/.test(s)) return NaN;
   return parseFloat(s);
 }
-
 function feeds_ts_(v) {
   if (v == null || v === '') return 0;
   if (feeds_isDate_(v)) return isNaN(v.getTime()) ? 0 : v.getTime();
   var t = Date.parse(String(v));
   return isNaN(t) ? 0 : t;
 }
-
 function feeds_empId_(v) { return feeds_str_(v).toUpperCase(); }
-
 /** Efficiency EMP_ID key (per employee only; hyphens/spaces inside real EMP_IDs are kept). */
 function feeds_effKey_(v) { return feeds_empId_(v); }
-
 /** True for the retired blanket sentinel ALL_WORKERS / ALL WORKERS (sheet rule: per employee, no blanket). */
 function feeds_isBlanketKey_(v) { return /^ALL[\s\-_]+WORKERS$/.test(feeds_empId_(v)); }
-
 /** Date | ISO | dd-mm-yyyy | dd/mm/yyyy (optional time) -> 'YYYY-MM-DD' or ''. */
 function feeds_parseDate_(v) {
   if (v == null || v === '') return '';
@@ -3711,9 +3480,7 @@ function feeds_parseDate_(v) {
   }
   return '';
 }
-
 var FEEDS_MONTHS_ = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-
 /** Loose period parser: Date, 'YYYY-MM', 'YYYY-MM-01', 'Sep 2026', 'September-2026' -> 'YYYY-MM' or ''. */
 function feeds_parsePeriodLoose_(v) {
   var p = normalizePeriod(v);
@@ -3725,7 +3492,6 @@ function feeds_parsePeriodLoose_(v) {
   }
   return '';
 }
-
 function feeds_keySet_(keys) {
   var set = {};
   if (!keys) return set;
@@ -3733,15 +3499,12 @@ function feeds_keySet_(keys) {
   Object.keys(keys).forEach(function (k) { if (keys[k]) set[k] = true; });
   return set;
 }
-
 function feeds_rosterMap_(roster) {
   var map = {};
   (roster || []).forEach(function (r) { map[feeds_empId_(r.EMP_ID)] = r; });
   return map;
 }
-
 // ================================================================ OT mapping (pure)
-
 /**
  * Event-log semantics of Overtime_Form (headers: Timestamp, Submission Type, EMP ID, Date Of OT, OT Hours,
  * Approval Decision, Case No ...): an employee/supervisor "Apply For OT" row carries no decision; the manager's
@@ -3782,11 +3545,9 @@ function mapOtRows(headerRow, rows, period, roster, existingKeys, opts) {
   var out = { valid: [], exceptions: [], pendingCount: 0, pendingEmpIds: [], duplicateSkipped: 0, revokedCount: 0,
     correctedCount: 0, missingColumns: missing };
   if (missing.length) return out; // fail closed: nothing counted without required headers
-
   var pStart = opts.windowStart || periodStart(period), pEnd = opts.windowEnd || periodEnd(period);
   var have = feeds_keySet_(existingKeys);
   var rosterMap = feeds_rosterMap_(roster);
-
   // pass 1: in-memory filter of rows whose OT date is in the period (or unparseable on decisive rows)
   var events = [];
   for (var i = 0; i < rows.length; i++) {
@@ -3800,12 +3561,10 @@ function mapOtRows(headerRow, rows, period, roster, existingKeys, opts) {
     if (date < pStart || date > pEnd) continue;
     events.push({ i: i, date: date, decRaw: decRaw, row: row });
   }
-
   var emps = {};        // EMP|DATE -> has an approval-type row (approved or rejected) for pending logic
   var groups = {};      // EMP|DATE|CASE -> {approved:[], rejected:[]}
   var applies = [];
   var decisive = [];
-
   events.forEach(function (ev) {
     var row = ev.row;
     ev.emp = feeds_empId_(feeds_cell_(row, c.emp));
@@ -3836,9 +3595,7 @@ function mapOtRows(headerRow, rows, period, roster, existingKeys, opts) {
       if (!ev.dec) applies.push(ev);
     }
   });
-
   applies.forEach(function (ev) { if (!emps[ev.emp + '|' + ev.date]) { out.pendingCount++; out.pendingEmpIds.push(ev.emp); } });
-
   function baseRow(ev, extra) {
     var o = {
       PAYROLL_MONTH: period, EMP_ID: ev.emp, OT_HOURS: '', SOURCE_REF: 'OVERTIME_FORM', APPROVAL_STATUS: 'APPROVED',
@@ -3870,11 +3627,9 @@ function mapOtRows(headerRow, rows, period, roster, existingKeys, opts) {
     have[key] = true;
     out.valid.push(baseRow(ev, { OT_HOURS: hours }));
   }
-
   decisive.forEach(function (ev) {
     pushException(ev, ev.bad ? 'OT_DATE_UNPARSEABLE' : (ev.dec === 'approved' ? 'APPROVED_ON_NON_APPROVAL_ROW' : 'UNRECOGNISED_DECISION'));
   });
-
   Object.keys(groups).forEach(function (gk) {
     var g = groups[gk];
     if (!g.approved.length) return;
@@ -3895,14 +3650,14 @@ function mapOtRows(headerRow, rows, period, roster, existingKeys, opts) {
     }
     acceptApproved(latestApproved);
   });
-
   return out;
 }
-
 /**
  * OT window for a period (pure). Default = the calendar month of the OT date. PAYROLL_CONTROL key
  * OT_WINDOW_START_<YYYY-MM> (ISO date) moves the window start for that period only, e.g. the one-time
  * catch-up OT_WINDOW_START_2026-09 = 2026-08-26 (August salary paid OT only up to 25-Aug).
+ * The window END is the calendar month end, or the day before OT_WINDOW_START_<next period> when that key starts inside
+ * this period (OT_WINDOW_START_2026-10 = 2026-09-26 ends September at 25-Sep, so 26..30-Sep is paid once, in October).
  * controlMap: {KEY: VALUE} (raw cell values; Date cells accepted). Throws on a malformed / out-of-range override.
  * @returns {{start:string, end:string, overridden:boolean}}
  */
@@ -3917,16 +3672,27 @@ function feeds_otWindow(period, controlMap) {
     if (iso > end) throw new Error(key + ' (' + iso + ') is after the end of the period ' + end);
     if (iso !== start) { start = iso; overridden = true; }
   }
+  var cut = feeds_nextWindowCut_('OT_WINDOW_START_', period, controlMap);
+  if (cut && cut >= start && cut < end) { end = cut; overridden = true; }
   return { start: start, end: end, overridden: overridden };
 }
-
+/** Pure: the day before <prefix><next period> when that key starts inside `period` (else ''); malformed values are ignored here (the next period's own window throws). */
+function feeds_nextWindowCut_(prefix, period, controlMap) {
+  var p = parsePeriod(period);
+  var next = p.month === 12 ? (p.year + 1) + '-01' : p.year + '-' + pad2_(p.month + 1);
+  var raw = controlMap ? controlMap[prefix + next] : '';
+  if (raw === '' || raw == null) return '';
+  var iso = feeds_parseDate_(raw);
+  if (!iso || iso.slice(0, 7) !== period) return '';
+  var d = new Date(Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10) - 1));
+  return d.getUTCFullYear() + '-' + pad2_(d.getUTCMonth() + 1) + '-' + pad2_(d.getUTCDate());
+}
 function feeds_otSame_(fresh, live) {
   var a = feeds_num_(fresh.OT_HOURS), b = feeds_num_(live.OT_HOURS);
   return feeds_str_(fresh.ELIGIBILITY).toUpperCase() === feeds_str_(live.ELIGIBILITY).toUpperCase() &&
     (isNaN(a) ? 0 : a) === (isNaN(b) ? 0 : b) &&
     feeds_str_(fresh.EXCEPTION_REASON) === feeds_str_(live.EXCEPTION_REASON);
 }
-
 /**
  * Re-sync planner (pure). existing = INPUT_OT row objects ({_row, ...}); fresh = rows produced by mapOtRows for the
  * period. Only rows written by the normalizer (NORMALIZER_VERSION set, OT_KEY set, not HR_MANUAL, not already
@@ -3951,7 +3717,6 @@ function feeds_planOtResync(existing, fresh, period) {
   var append = (fresh || []).filter(function (f) { return !matched[f.OT_KEY]; });
   return { supersede: supersede, append: append, unchanged: unchanged };
 }
-
 /** Cell updates that mark a live INPUT_OT row SUPERSEDED. Hours are zeroed (Monthly OT Report SUMIFS ignores ELIGIBILITY) and preserved in the reason. */
 function feeds_supersedeValues(row, stamp) {
   var h = feeds_str_(row.OT_HOURS);
@@ -3959,9 +3724,7 @@ function feeds_supersedeValues(row, stamp) {
     EXCEPTION_REASON: 'SUPERSEDED_BY_RESYNC ' + (stamp || '') + ' | WAS=' + (feeds_str_(row.ELIGIBILITY) || 'VALID') +
       (h ? ' | ORIGINAL_OT_HOURS=' + h : '') };
 }
-
 // ================================================================ canteen / efficiency mapping (pure)
-
 function feeds_latestPerKey_(items) {
   var best = {};
   items.forEach(function (it) {
@@ -3970,7 +3733,6 @@ function feeds_latestPerKey_(items) {
   });
   return best;
 }
-
 function feeds_commonCols_(idx) {
   return {
     ts: feeds_col_(idx, ['timestamp']),
@@ -3981,7 +3743,6 @@ function feeds_commonCols_(idx) {
     reason: feeds_col_(idx, ['correctionreason'], ['correctionreason'])
   };
 }
-
 /**
  * Canteen form responses -> INPUT_CANTEEN rows. Latest response per PERIOD|EMP_ID wins; a latest response that
  * fails validation yields an exception (no fallback to an older one). Manual HR rows are never touched here.
@@ -3998,7 +3759,6 @@ function mapCanteenRows(headerRow, rows, period, roster, existingRefs, opts) {
   ['month', 'emp', 'amount'].forEach(function (k) { if (c[k] < 0) out.missingColumns.push(k); });
   if (out.missingColumns.length) return out;
   var have = feeds_keySet_(existingRefs), rosterMap = feeds_rosterMap_(roster);
-
   var items = [];
   rows.forEach(function (row, i) {
     if (feeds_parsePeriodLoose_(feeds_cell_(row, c.month)) !== period) return;
@@ -4026,7 +3786,6 @@ function mapCanteenRows(headerRow, rows, period, roster, existingRefs, opts) {
   });
   return out;
 }
-
 /**
  * Efficiency form responses -> INPUT_EFFICIENCY rows, per employee (the ALL_WORKERS blanket convention is retired:
  * such a row becomes an ALL_WORKERS_NOT_SUPPORTED exception).
@@ -4045,7 +3804,6 @@ function mapEfficiencyRows(headerRow, rows, period, roster, existingRefs, opts) 
   ['month', 'emp', 'pct'].forEach(function (k) { if (c[k] < 0) out.missingColumns.push(k); });
   if (out.missingColumns.length) return out;
   var have = feeds_keySet_(existingRefs), rosterMap = feeds_rosterMap_(roster);
-
   var items = [];
   rows.forEach(function (row, i) {
     if (feeds_parsePeriodLoose_(feeds_cell_(row, c.month)) !== period) return;
@@ -4082,11 +3840,8 @@ function mapEfficiencyRows(headerRow, rows, period, roster, existingRefs, opts) 
   });
   return out;
 }
-
 // ================================================================ engine-facing readers (pure)
-
 function feeds_add_(map, id, n) { map[id] = (map[id] || 0) + n; }
-
 /**
  * Payable OT hours per EMP_ID for the period, from two kinds of INPUT_OT rows:
  *  1. rows written by syncOtFromForm: NORMALIZER_VERSION set, ELIGIBILITY = VALID (SUPERSEDED / EXCEPTION never count);
@@ -4115,7 +3870,6 @@ function sumOtHours(rows, period) {
   });
   return out;
 }
-
 /**
  * Latest row per key (ENTERED_AT, then position) of the period. EXCEPTION rows take part: when the latest response
  * for an employee is invalid there is NO fallback to an older valid one (the caller sees best[k].invalid).
@@ -4133,7 +3887,6 @@ function feeds_latestRows_(rows, period, keyFn) {
   });
   return best;
 }
-
 /** [{EMP_ID, reason, sourceRef}] for keys whose LATEST row of the period is an EXCEPTION (canteen / efficiency). */
 function feeds_currentExceptions(rows, period, keyFn) {
   var best = feeds_latestRows_(rows, period, keyFn || function (r) { return feeds_empId_(r.EMP_ID); });
@@ -4142,10 +3895,8 @@ function feeds_currentExceptions(rows, period, keyFn) {
     return { EMP_ID: feeds_empId_(r.EMP_ID), reason: feeds_str_(r.REMARKS), sourceRef: feeds_str_(r.SOURCE_REF) };
   });
 }
-
 function canteenExceptions(rows, period) { return feeds_currentExceptions(rows, period); }
 function efficiencyExceptions(rows, period) { return feeds_currentExceptions(rows, period, function (r) { return feeds_effKey_(r.EMP_ID); }); }
-
 /** {EMP_ID: amount} - latest row per PERIOD|EMP_ID wins (form or HR_MANUAL); an invalid latest row yields nothing. */
 function canteenByEmp(rows, period) {
   var best = feeds_latestRows_(rows, period, function (r) { return feeds_empId_(r.EMP_ID); });
@@ -4157,7 +3908,6 @@ function canteenByEmp(rows, period) {
   });
   return out;
 }
-
 /**
  * {EMP_ID: {pct, physicalDaysOverride, source}} for workerIds, per employee only (no blanket row). An employee with no
  * usable latest row is simply absent (the calculation then pays no production allowance and warns).
@@ -4176,13 +3926,11 @@ function efficiencyByEmp(rows, period, workerIds) {
   });
   return out;
 }
-
 function feeds_approvedRows_(rows, period) {
   return (rows || []).filter(function (r) {
     return normalizePeriod(r.PAYROLL_MONTH) === period && feeds_str_(r.APPROVAL_STATUS).toUpperCase() === 'APPROVED';
   });
 }
-
 function feeds_sumApproved_(rows, period, col) {
   var out = {};
   feeds_approvedRows_(rows, period).forEach(function (r) {
@@ -4192,10 +3940,8 @@ function feeds_sumApproved_(rows, period, col) {
   });
   return out;
 }
-
 /** {EMP_ID: RECOVERY_THIS_MONTH_INR} from APPROVED INPUT_ADVANCE rows (multiple advances sum). */
 function advanceByEmp(rows, period) { return feeds_sumApproved_(rows, period, 'RECOVERY_THIS_MONTH_INR'); }
-
 /**
  * Advance checks on APPROVED rows of the period: [{EMP_ID, severity, code, message}].
  *  - WARN  ADVANCE_RECOVERY_EXCEEDS_BALANCE: RECOVERY_THIS_MONTH_INR > OPENING_BALANCE_INR (when both numbers exist)
@@ -4222,9 +3968,7 @@ function advanceIssues(rows, period) {
   });
   return out;
 }
-
 var FEEDS_SOCIETY_COMPONENTS = ['GENERAL_EMI_INR', 'EMERGENCY_EMI_INR', 'EDUCATION_EMI_INR', 'SHARES_OTHER_INR'];
-
 /**
  * One APPROVED INPUT_SOCIETY row -> {total, mismatch, components}. total = TOTAL_RECOVERY_INR when present, else the
  * sum of the four component columns (blank = 0; NaN when nothing usable). Both present and different -> mismatch.
@@ -4239,7 +3983,6 @@ function feeds_societyRowTotal_(r) {
   if (!isNaN(tot)) return { total: tot, components: anyComp ? comp : null, mismatch: anyComp && Math.abs(tot - comp) > 0.005 };
   return { total: anyComp ? comp : NaN, components: anyComp ? comp : null, mismatch: false };
 }
-
 /** {EMP_ID: recovery} from APPROVED INPUT_SOCIETY rows: TOTAL_RECOVERY_INR, or the component sum when the total is blank. */
 function societyByEmp(rows, period) {
   var out = {};
@@ -4250,7 +3993,6 @@ function societyByEmp(rows, period) {
   });
   return out;
 }
-
 /** WARN SOCIETY_TOTAL_MISMATCH where TOTAL_RECOVERY_INR and the component sum are both present and differ. */
 function societyIssues(rows, period) {
   var out = [];
@@ -4263,7 +4005,6 @@ function societyIssues(rows, period) {
   });
   return out;
 }
-
 /** Pure: form-response event namedValues ({header: [value]}) -> 'YYYY-MM' of the "Payroll Month" answer, or ''. */
 function feeds_periodFromNamedValues(namedValues) {
   var nv = namedValues || {};
@@ -4273,18 +4014,14 @@ function feeds_periodFromNamedValues(namedValues) {
   if (Array.isArray(v)) v = v[0];
   return feeds_parsePeriodLoose_(v);
 }
-
 // ================================================================ sheet-touching entry points
-
 function feeds_isPasswordHeader_(h) { return feeds_norm_(h).indexOf('password') >= 0; }
-
 /** Throws if any selected header is a password column. */
 function feeds_assertNoPassword_(headers, cols) {
   cols.forEach(function (c) {
     if (feeds_isPasswordHeader_(headers[c])) throw new Error('Refusing to read password column ' + (c + 1));
   });
 }
-
 /**
  * Pure: pick columns by header name. defs=[{key, names, required}]. Password headers are never eligible. When a
  * header name repeats (stale duplicate columns from a re-edited form) the LAST occurrence wins - see
@@ -4307,7 +4044,6 @@ function feeds_selectColumns_(headers, defs) {
   feeds_assertNoPassword_(headers, cols);
   return { cols: cols, missing: missing };
 }
-
 /** Reads row 1 only, then each selected column individually; zips into {header, rows} (selected columns only). */
 function feeds_readColumns_(sheet, defs) {
   var lc = sheet.getLastColumn(), lr = sheet.getLastRow();
@@ -4322,7 +4058,6 @@ function feeds_readColumns_(sheet, defs) {
   }
   return { header: header, rows: rows, missing: sel.missing };
 }
-
 var FEEDS_OT_DEFS = [
   { key: 'Timestamp', names: ['timestamp'] },
   { key: 'Submission Type', names: ['submissiontype'], required: true },
@@ -4332,7 +4067,6 @@ var FEEDS_OT_DEFS = [
   { key: 'Approval Decision', names: ['approvaldecision', 'decision'], required: true },
   { key: 'Case No', names: ['caseno', 'caseid', 'casenumber'] }
 ];
-
 /** Whole non-password columns of a form-response tab, read column by column. */
 function feeds_readFormColumns_(sheet) {
   var lc = sheet.getLastColumn();
@@ -4344,26 +4078,21 @@ function feeds_readFormColumns_(sheet) {
   });
   return feeds_readColumns_(sheet, defs);
 }
-
 function feeds_lockedPops_(period) {
   var st = getPeriodStatusMap(period), locked = {};
   populationList().forEach(function (p) { if (st[p] === PERIOD_STATUS.LOCKED) locked[p] = true; });
   return locked;
 }
-
 /** (population, empId) -> true when that employee is frozen by a lock (held-and-unlocked employees of a locked run stay open). */
 function feeds_lockedFn_(period) { return lockScope_(period).isLocked; }
-
 function feeds_toast_(msg) {
   try { SpreadsheetApp.getActiveSpreadsheet().toast(msg, 'HR OS', 5); } catch (e) { /* not in UI context */ }
 }
-
 function feeds_existingValues_(tab, col) {
   var set = {};
   readObjects(tab).forEach(function (r) { var v = feeds_str_(r[col]); if (v) set[v] = true; });
   return set;
 }
-
 /** Pure: pending OT events -> {population: count}. Events of unknown/inactive EMP_IDs go under UNKNOWN (only when > 0). */
 function feeds_pendingByPopulation(pendingEmpIds, popOf) {
   var out = {};
@@ -4376,7 +4105,6 @@ function feeds_pendingByPopulation(pendingEmpIds, popOf) {
   if (unknown > 0) out.UNKNOWN = unknown;
   return out;
 }
-
 /** Pure: JSON text of OT_PENDING_<period> -> {population: count}; blank/invalid -> {}. */
 function feeds_parsePendingOt(raw) {
   try {
@@ -4384,7 +4112,6 @@ function feeds_parsePendingOt(raw) {
     return (o && typeof o === 'object' && !Array.isArray(o)) ? o : {};
   } catch (e) { return {}; }
 }
-
 /**
  * Name of the LOCAL tab syncOtFromForm reads when no external spreadsheet is configured: PAYROLL_CONTROL OT_SOURCE_TAB
  * (seeded OT_FORM_RESPONSES) when that tab exists, else the legacy Overtime_Form tab, else ''.
@@ -4397,7 +4124,6 @@ function feeds_localOtTabName_() {
     return getSheet(FEEDS_OT_TAB) ? FEEDS_OT_TAB : '';
   } catch (e) { return ''; }
 }
-
 /**
  * Opens the OT source. Default: a LOCAL tab of this spreadsheet (the OT form is linked into it) named by
  * PAYROLL_CONTROL OT_SOURCE_TAB (seeded OT_FORM_RESPONSES); if that tab is absent the legacy Overtime_Form tab is used.
@@ -4422,7 +4148,6 @@ function feeds_openOtSource_() {
   if (!ext) throw new Error('OT source spreadsheet has no tab "' + tab + '" (OT_SOURCE_TAB)');
   return { sheet: ext, label: 'external:' + tab };
 }
-
 /**
  * Pure: the payroll period an OT date belongs to. Default = its calendar month; when the NEXT month has an
  * OT_WINDOW_START_<next> override that starts on or before the date (the September catch-up from 26-Aug) the date belongs
@@ -4440,7 +4165,6 @@ function feeds_otPeriodForDate(dateIso, controlMap) {
   }
   return cal;
 }
-
 /** Period of the OT event in one row of the OT source tab (reads the header row and the single Date Of OT cell); '' if unusable or before MIN_PERIOD. */
 function feeds_otPeriodOfRow_(sheet, rowNum) {
   var lc = sheet.getLastColumn();
@@ -4454,7 +4178,6 @@ function feeds_otPeriodOfRow_(sheet, rowNum) {
   try { guardPeriod_(period); } catch (e) { return ''; }
   return period;
 }
-
 /**
  * Sync approved OT events for the period from the OT source (needed columns only, never password columns) into
  * INPUT_OT. Re-sync reflects the latest decision: previously written normalizer rows of the period that no longer
@@ -4511,7 +4234,6 @@ function syncOtFromForm(period) {
     summary.exceptionsWritten + ' exception(s), ' + res.pendingCount + ' pending');
   return summary;
 }
-
 function feeds_syncForm_(period, tab, target, mapper, name, action) {
   guardPeriod_(period);
   var sheet = getSheet(tab);
@@ -4548,15 +4270,12 @@ function feeds_syncForm_(period, tab, target, mapper, name, action) {
   feeds_toast_(name + ' sync: ' + summary.written + ' written, ' + summary.exceptions + ' exception(s)');
   return summary;
 }
-
 function syncCanteenFromForm(period) {
   return feeds_syncForm_(period, FEEDS_CANTEEN_TAB, TABS.INPUT_CANTEEN, mapCanteenRows, 'CANTEEN', 'CANTEEN_SYNC');
 }
-
 function syncEfficiencyFromForm(period) {
   return feeds_syncForm_(period, FEEDS_EFFICIENCY_TAB, TABS.INPUT_EFFICIENCY, mapEfficiencyRows, 'EFFICIENCY', 'EFFICIENCY_SYNC');
 }
-
 // ===== 21_Leave.gs =====
 /**
  * 21_Leave.gs - leave sync (DESIGN section 2, "Leave").
@@ -4596,9 +4315,7 @@ var LEAVE_BALANCE_ALIASES = {
 };
 var LEAVE_BALANCE_EMP_ALIASES = ['employeeid', 'empid', 'empcode', 'employeecode'];
 var LEAVE_BALANCE_HEADER_SCAN_ROWS = 6;
-
 // ================================================================ pure helpers
-
 /**
  * 'Earned Leave (EL)', 'casual Leave (CL)', 'MEdical Leave (SL)', 'Outdoor Duty (OD)', 'Compensatory Off- C/Off',
  * 'Leave Without Pay (LWP)' -> EL | CL | SL | OD | COFF | LWP (case / spacing insensitive). Anything that does not
@@ -4616,7 +4333,6 @@ function leave_normalizeType(raw) {
   if (/\blwp\b|without pay|loss of pay/.test(s)) hits.push('LWP');
   return hits.length === 1 ? hits[0] : null;
 }
-
 /**
  * Half-day flag cell -> 'FULL' | 'HALF' | 'UNKNOWN'. Blank = full day. SIDE-AWARE (side = 'START' | 'END'): the leave form's
  * flags are "First Half" / "Second Half" on both sides, meaning "leave begins at the start of the day (full first day)" /
@@ -4637,11 +4353,12 @@ function leave_halfFlag_(v, side) {
   if (/half|^yes$|^y$|^true$|^1$|^0\.5$/.test(s)) return 'HALF';
   return 'UNKNOWN';
 }
-
 /**
  * Leave window of a period (pure). Default = the CALENDAR month of the period (the leave sheet's own 26th-25th "Month" column
  * is never used). PAYROLL_CONTROL key LEAVE_WINDOW_START_<YYYY-MM> (ISO date) moves the start for that period only, e.g. the
  * one-time catch-up LEAVE_WINDOW_START_2026-09 = 2026-08-26 (August payroll counted leave only up to 25-Aug).
+ * The window END is the month end, or the day before LEAVE_WINDOW_START_<next period> when that key starts inside this period
+ * (LEAVE_WINDOW_START_2026-10 = 2026-09-26 ends September at 25-Sep so 26..30-Sep leave is counted once, in October).
  * @returns {{start:string, end:string, overridden:boolean}}
  */
 function leave_window(period, controlMap) {
@@ -4655,30 +4372,27 @@ function leave_window(period, controlMap) {
     if (iso > end) throw new Error(key + ' (' + iso + ') is after the end of the period ' + end);
     if (iso !== start) { start = iso; overridden = true; }
   }
+  var cut = feeds_nextWindowCut_('LEAVE_WINDOW_START_', period, controlMap);
+  if (cut && cut >= start && cut < end) { end = cut; overridden = true; }
   return { start: start, end: end, overridden: overridden };
 }
-
 function leave_addDays_(iso, n) {
   var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
   var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3] + n));
   return d.getUTCFullYear() + '-' + pad2_(d.getUTCMonth() + 1) + '-' + pad2_(d.getUTCDate());
 }
-
 /** Inclusive ISO dates start..end (start <= end, span already checked by the caller). */
 function leave_range_(start, end) {
   var out = [], d = start;
   while (d <= end) { out.push(d); d = leave_addDays_(d, 1); }
   return out;
 }
-
 function leave_r2_(x) { return Math.round(x * 100) / 100; }
-
 /** Timestamp cell -> 'YYYY-MM' ('' if unusable). */
 function leave_tsPeriod_(v) {
   var iso = feeds_parseDate_(v);
   return iso ? iso.slice(0, 7) : '';
 }
-
 /**
  * Pure. Leave source rows -> INPUT_LEAVE rows for ONE period.
  *  - Window: the calendar month of the period unless opts.window {start, end} moves it (LEAVE_WINDOW_START_<period>, see
@@ -4710,11 +4424,9 @@ function mapLeaveRows(headers, rows, period, roster, opts) {
   var out = { valid: [], exceptions: [], pendingCount: 0, revokedCount: 0, missingColumns: [] };
   LEAVE_DEFS.forEach(function (d) { if (d.required && c[d.key] < 0) out.missingColumns.push(d.key); });
   if (out.missingColumns.length) return out; // fail closed: nothing counted without the required headers
-
   var pStart = opts.window ? opts.window.start : periodStart(period), pEnd = opts.window ? opts.window.end : periodEnd(period);
   var rosterMap = feeds_rosterMap_(roster);
   var cell = function (row, key) { return feeds_cell_(row, c[key]); };
-
   var parsed = [];
   rows.forEach(function (row, i) {
     var emp = feeds_empId_(cell(row, 'Employee ID')), typeRaw = feeds_str_(cell(row, 'Submission Type'));
@@ -4737,7 +4449,6 @@ function mapLeaveRows(headers, rows, period, roster, opts) {
     p.fb = p.emp + '|' + p.start + '|' + p.end + '|' + (p.type || p.ltRaw.toLowerCase());
     parsed.push(p);
   });
-
   function relevant(p) {
     var s = p.start, e = p.end;
     if (!s && !e) { var tp = leave_tsPeriod_(p.tsRaw); return !tp || tp === period; }
@@ -4746,10 +4457,8 @@ function mapLeaveRows(headers, rows, period, roster, opts) {
     return lo <= pEnd && hi >= pStart;
   }
   var order = function (a, b) { return (a.ts - b.ts) || (a.i - b.i); };
-
   var problems = [];  // {p, reason, detail}
   function problem(p, reason, detail) { problems.push({ p: p, reason: reason, detail: detail || '' }); }
-
   // groups: ONLY EMP_ID + start + end + type (Case No never groups)
   var groups = {}, groupOrder = [];
   parsed.forEach(function (p) {
@@ -4758,7 +4467,6 @@ function mapLeaveRows(headers, rows, period, roster, opts) {
     if (!groups[gid]) { groups[gid] = []; groupOrder.push(gid); }
     groups[gid].push(p);
   });
-
   var winners = [];
   groupOrder.forEach(function (gid) {
     var g = groups[gid].slice().sort(order);
@@ -4776,11 +4484,9 @@ function mapLeaveRows(headers, rows, period, roster, opts) {
     if (lastD.dec === 'rejected') { out.revokedCount++; return; }
     winners.push(lastD);
   });
-
   winners.sort(function (a, b) {
     return a.emp < b.emp ? -1 : (a.emp > b.emp ? 1 : ((a.start < b.start ? -1 : (a.start > b.start ? 1 : 0)) || order(a, b)));
   });
-
   var used = {};
   winners.forEach(function (w) {
     var fail = function (reason, detail) { problem(w, reason, detail); };
@@ -4829,7 +4535,6 @@ function mapLeaveRows(headers, rows, period, roster, opts) {
       SOURCE_REF: label + '!' + w.srcRow, CASE_NO: w.kase, KEY: w.emp + '|' + w.type + '|' + w.start + '|' + w.end, STATUS: 'VALID',
       EXCEPTION_REASON: '', NORMALIZER_VERSION: LEAVE_NORMALIZER_VERSION, ENTERED_AT: enteredAt });
   });
-
   problems.forEach(function (x) {
     var p = x.p;
     out.exceptions.push({ PAYROLL_MONTH: period, EMP_ID: p.emp, LEAVE_TYPE: p.type || p.ltRaw, DAYS: 0,
@@ -4841,11 +4546,9 @@ function mapLeaveRows(headers, rows, period, roster, opts) {
   });
   return out;
 }
-
 function leave_isNormalizerRow_(r) {
   return !!feeds_str_(r.NORMALIZER_VERSION) && !!feeds_str_(r.KEY);
 }
-
 /** {EMP_ID: {EL, CL, SL, OD, COFF, LWP}} in-period days of the VALID normalizer rows of the period. */
 function leaveByEmp(rows, period) {
   var out = {};
@@ -4862,7 +4565,6 @@ function leaveByEmp(rows, period) {
   });
   return out;
 }
-
 /** [{EMP_ID, reason, sourceRef}] for the current (not superseded) EXCEPTION rows of the period. */
 function leaveExceptions(rows, period) {
   var out = [];
@@ -4873,14 +4575,12 @@ function leaveExceptions(rows, period) {
   });
   return out;
 }
-
 function leave_same_(fresh, live) {
   var a = feeds_num_(fresh.DAYS), b = feeds_num_(live.DAYS);
   return feeds_str_(fresh.STATUS).toUpperCase() === feeds_str_(live.STATUS).toUpperCase() &&
     (isNaN(a) ? 0 : a) === (isNaN(b) ? 0 : b) && feeds_str_(fresh.EXCEPTION_REASON) === feeds_str_(live.EXCEPTION_REASON) &&
     feeds_str_(fresh.LEAVE_TYPE) === feeds_str_(live.LEAVE_TYPE);
 }
-
 /**
  * Re-sync planner (pure), same pattern as OT: normalizer rows of the period that are not SUPERSEDED and identical to a
  * fresh row (same KEY, status, type, days, reason) are kept; every other live normalizer row is superseded and every
@@ -4900,7 +4600,6 @@ function leave_planResync(existing, fresh, period) {
   });
   return { supersede: supersede, append: (fresh || []).filter(function (f) { return !matched[f.KEY]; }), unchanged: unchanged };
 }
-
 /** Cell updates marking a live INPUT_LEAVE row SUPERSEDED (days zeroed, original kept in the reason). */
 function leave_supersedeValues(row, stamp) {
   var d = feeds_str_(row.DAYS);
@@ -4908,9 +4607,7 @@ function leave_supersedeValues(row, stamp) {
     EXCEPTION_REASON: 'SUPERSEDED_BY_RESYNC ' + (stamp || '') + ' | WAS=' + (feeds_str_(row.STATUS) || 'VALID') +
       (d ? ' | ORIGINAL_DAYS=' + d : '') };
 }
-
 // ================================================================ leave balances for the payslip (pure part)
-
 /**
  * Pure. Locates the employee-code column and each EL / CL / SL "available" column INDEPENDENTLY across the header rows
  * (the real tabs keep "EMP CODE" in row 1 and "EL/CL/SL Available" in row 3). Each must match exactly once over all the
@@ -4945,13 +4642,11 @@ function leave_balanceColumns_(headerRows) {
   cols.ok = cols.emp >= 0 && (cols.EL >= 0 || cols.CL >= 0 || cols.SL >= 0);
   return cols;
 }
-
 /** Employee-code shaped cell (VFL1234, CON01, S1 ...): letters then digits. Header words such as "EMP CODE" do not match. */
 function leave_isEmpCode_(v) {
   var s = feeds_str_(v);
   return /^[A-Za-z][A-Za-z\-]*\d+$/.test(s);
 }
-
 /**
  * Pure. Rows below the identified header -> {byEmp:{EMP_ID:{EL,CL,SL}}, ambiguous:[ids]}. An employee that appears in more
  * than one row is AMBIGUOUS and gets no balance (never guessed). Non-numeric cell or a column that was not found (-1) ->
@@ -4976,9 +4671,7 @@ function leave_balancesFromRows(cols, rows) {
   ambiguous.forEach(function (id) { delete byEmp[id]; });
   return { byEmp: byEmp, ambiguous: ambiguous };
 }
-
 // ================================================================ sheet-touching
-
 /**
  * Opens the leave source READ-ONLY. LEAVE_SOURCE_SPREADSHEET_ID (seeded) -> that spreadsheet's LEAVE_SOURCE_TAB
  * (default Leave_Applications); blank -> a local tab of this spreadsheet with that name.
@@ -5000,13 +4693,11 @@ function leave_openSource_(tabOverride) {
   if (!sheet) throw new Error('The leave spreadsheet has no tab "' + tab + '" (PAYROLL_CONTROL LEAVE_SOURCE_TAB)');
   return { sheet: sheet, label: 'leave:' + tab, ss: ss };
 }
-
 function leave_clearError_(period) {
   var key = 'LEAVE_SYNC_ERROR_' + period;
   var map = readControlMap();
   if (map[key] !== undefined && String(map[key]) !== '') setControl(key, '', 'Leave sync failed; cleared by the next successful sync');
 }
-
 /**
  * Sync approved leave of the period from the leave spreadsheet into INPUT_LEAVE (read-only source; needed columns only,
  * never a password column). Re-sync supersedes changed rows and appends fresh ones; LOCKED populations are never
@@ -5056,7 +4747,6 @@ function syncLeaveFromSource(period) {
     summary.exceptionsWritten + ' exception(s)');
   return summary;
 }
-
 /**
  * Called at the start of calculateDraft: never throws. On failure the error is stored in PAYROLL_CONTROL
  * LEAVE_SYNC_ERROR_<period> (readiness then shows the population-level BLOCKER LEAVE_SOURCE_UNREACHABLE) and the LEAVE
@@ -5073,7 +4763,6 @@ function leaveAutoSync_(period) {
     return { ok: false, error: msg };
   }
 }
-
 /**
  * EL / CL / SL available balances for the payslip: {byEmp:{EMP_ID:{EL,CL,SL}}, matched, note}. Read-only, header-mapped,
  * generation time only. When the tab / columns cannot be identified confidently, or an employee has several rows, the
@@ -5123,7 +4812,6 @@ function leave_readBalances_(population, empIds) {
   out.note = notes.join('; ');
   return out;
 }
-
 // ===== 22_Advance.gs =====
 /**
  * 22_Advance.gs - advance/loan ledger (ADVANCE_LEDGER) and society carry-forward (owner decisions 1 and 2).
@@ -5143,7 +4831,6 @@ var ADVANCE_FORM_SOURCE_TAB_KEY = 'ADVANCE_FORM_SOURCE_TAB';
 var ADVANCE_FORM_SOURCE_TAB_DEFAULT = 'Advance Loan Form Responses';
 var ADVANCE_AUTO_MARKER = 'AUTO_RECOVERY';
 var SOCIETY_AUTO_MARKER = 'AUTO_CARRYFORWARD';
-
 /**
  * Tolerant column mapping for the Advance/Loan Google Form (actual headers not seen; accepts the common variants).
  * Only EMP_ID and the loan amount are required; a missing instalment defaults to the full opening amount (closes in
@@ -5157,9 +4844,7 @@ var FEEDS_ADVANCE_LOAN_COLS = [
   { key: 'Loan Date', names: ['loandate', 'date', 'advancedate'] },
   { key: 'Reason', names: ['reason', 'purpose'] }
 ];
-
 // ================================================================ small pure helpers (reuse feeds_* from 20_Feeds.gs)
-
 /** Name of the local Advance/Loan form-response tab currently in use (PAYROLL_CONTROL ADVANCE_FORM_SOURCE_TAB), or '' when absent. */
 function advance_sourceTabName_() {
   try {
@@ -5167,34 +4852,27 @@ function advance_sourceTabName_() {
     return getSheet(want) ? want : '';
   } catch (e) { return ''; }
 }
-
 function advance_openEmpSet_(ledgerRows) {
   var out = {};
   (ledgerRows || []).forEach(function (r) { if (feeds_str_(r.STATUS).toUpperCase() === 'OPEN') out[feeds_empId_(r.EMP_ID)] = true; });
   return out;
 }
-
 function advance_activeLedger_(ledgerRows) {
   return (ledgerRows || []).filter(function (r) { return feeds_str_(r.STATUS).toUpperCase() === 'OPEN'; });
 }
-
 function advance_groupByEmp_(rows) {
   var map = {};
   (rows || []).forEach(function (r) { var id = feeds_empId_(r.EMP_ID); (map[id] = map[id] || []).push(r); });
   return map;
 }
-
 /** Next 1-based loan sequence for an employee from the CURRENT ledger (count of rows already on file + 1). */
 function advance_nextSeq_(empId, ledgerRows) {
   var n = 0;
   (ledgerRows || []).forEach(function (r) { if (feeds_empId_(r.EMP_ID) === empId) n++; });
   return n + 1;
 }
-
 function advance_loanId_(empId, seq) { return 'ADV-' + empId + '-' + seq; }
-
 // ================================================================ pure: form ingestion mapping
-
 /**
  * Pure. Advance/Loan form responses -> new ADVANCE_LEDGER row objects (no LOAN_ID yet; the caller assigns it so the
  * sequence reflects the real ledger). existingRefs = {SOURCE_REF: true} already imported (never duplicated).
@@ -5234,9 +4912,7 @@ function mapAdvanceLoanRows(headerRow, rows, existingRefs, opts) {
   });
   return out;
 }
-
 // ================================================================ sheet-touching: form sync
-
 /** Re-reads the whole Advance/Loan source tab and appends any ADVANCE_LEDGER rows missing (matched by SOURCE_REF; never duplicated). */
 function syncAdvanceLoans() {
   var tab = advance_sourceTabName_();
@@ -5264,9 +4940,7 @@ function syncAdvanceLoans() {
   audit('ADVANCE_SYNC', '', '', summary);
   return summary;
 }
-
 // ================================================================ one-time opening-balance import
-
 /** Pure. Validates/normalizes one import row ({empId, outstanding, monthlyInstalment, note}). */
 function advance_validateImportRow_(r) {
   r = r || {};
@@ -5281,7 +4955,6 @@ function advance_validateImportRow_(r) {
   return { empId: empId, outstanding: isNaN(outstanding) ? 0 : outstanding, instalment: isNaN(instalment) ? 0 : instalment,
     note: feeds_str_(r.note), errors: errors };
 }
-
 /**
  * Pure. rows = [{empId, outstanding, monthlyInstalment, note}]. existingOpenEmpIds = {EMP_ID: true} (an EMP_ID with
  * an OPEN ledger row already). Refuses (ok:false, toAppend:[]) on ANY error unless opts.force - avoids double-counting
@@ -5305,7 +4978,6 @@ function planAdvanceImport(rows, existingOpenEmpIds, opts) {
   if (result.errors.length) { result.ok = false; result.toAppend = []; }
   return result;
 }
-
 /**
  * One-time opening-balance import -> appends ADVANCE_LEDGER rows (SOURCE=ONE_TIME_IMPORT). Refuses (writes nothing)
  * if any row is invalid, or an EMP_ID already has an OPEN ledger row, unless opts.force.
@@ -5329,7 +5001,6 @@ function advanceImportOpeningBalances(rows, opts) {
   audit('ADVANCE_IMPORT', '', '', { written: toWrite.length, empIds: toWrite.map(function (r) { return r.EMP_ID; }) });
   return res;
 }
-
 /** Pure. Paste text "EMP_ID, outstanding[, instalment]" per line -> {rows:[{empId,outstanding,monthlyInstalment,note}], errors}. */
 function advance_parseImportText(text) {
   var lines = String(text == null ? '' : text).split(/\r?\n/).map(function (l) { return l.trim(); }).filter(function (l) { return l; });
@@ -5341,9 +5012,7 @@ function advance_parseImportText(text) {
   });
   return { rows: rows, errors: errors };
 }
-
 // ================================================================ monthly recovery proposal
-
 /** Pure. One employee's open loans -> {recovery, loanIds}. recovery = sum of min(instalment, balance) per loan, capped at the combined outstanding. */
 function advance_recoveryForEmp_(loans) {
   var total = 0, loanIds = [], combined = 0;
@@ -5357,7 +5026,6 @@ function advance_recoveryForEmp_(loans) {
   if (total > combined) total = combined; // never recover more than is owed, across all loans
   return { recovery: Math.round(total * 100) / 100, loanIds: loanIds };
 }
-
 /**
  * Pure. ledgerRows = ADVANCE_LEDGER objects, inputRows = INPUT_ADVANCE objects of any period (filtered here).
  * An existing row is updated only when APPROVAL_STATUS is not APPROVED and REMARKS still equals ADVANCE_AUTO_MARKER
@@ -5380,7 +5048,6 @@ function planAdvanceRecoveries(period, ledgerRows, inputRows) {
   });
   return res;
 }
-
 /** Proposes PENDING INPUT_ADVANCE recoveries for the period from the ADVANCE_LEDGER (still needs normal approval). */
 function advanceGenerateRecoveries(period) {
   guardPeriod_(period);
@@ -5405,9 +5072,7 @@ function advanceGenerateRecoveries(period) {
   audit('ADVANCE_RECOVERY_GENERATE', period, '', summary);
   return summary;
 }
-
 // ================================================================ lock-time ledger decrement (hooked from 41_Lock.gs)
-
 /** Pure. loans = OPEN ADVANCE_LEDGER rows of one employee, oldest first; amount = the recovered total. Never negative. */
 function advance_decrementPlan_(loans, amount) {
   var remaining = amount, updates = [];
@@ -5422,7 +5087,6 @@ function advance_decrementPlan_(loans, amount) {
   });
   return updates;
 }
-
 /**
  * Called once a lock succeeds (41_Lock.gs), for the employees just locked. Decrements ADVANCE_LEDGER
  * OUTSTANDING_BALANCE_INR by the APPROVED, AUTO_RECOVERY-sourced INPUT_ADVANCE recovery of the period (oldest loan
@@ -5466,18 +5130,14 @@ function advanceApplyLockRecoveries_(period, population, lockedEmpIds) {
     return null;
   }
 }
-
 // ================================================================ society carry-forward (owner decision 2)
-
 function society_prevPeriod_(period) {
   var p = parsePeriod(period);
   var y = p.month === 1 ? p.year - 1 : p.year, m = p.month === 1 ? 12 : p.month - 1;
   return y + '-' + pad2_(m);
 }
-
 var SOCIETY_CARRYFORWARD_FIELDS = ['SOCIETY_NAME', 'LOAN_REFERENCE', 'GENERAL_EMI_INR', 'EMERGENCY_EMI_INR',
   'EDUCATION_EMI_INR', 'SHARES_OTHER_INR', 'TOTAL_RECOVERY_INR'];
-
 /**
  * Pure. rows = INPUT_SOCIETY objects (any period). activeEmpIds = {EMP_ID: true} (roster of the CURRENT period).
  * For each EMP_ID, the LATEST APPROVED row of the previous period (by _row) is carried forward as a PENDING row of
@@ -5509,7 +5169,6 @@ function planSocietyCarryforward(period, rows, activeEmpIds) {
   });
   return res;
 }
-
 /** Carries forward last period's APPROVED society EMI as a PENDING row of `period`, active roster employees only. */
 function societyGenerateCarryforward(period) {
   guardPeriod_(period);
@@ -5535,16 +5194,13 @@ function societyGenerateCarryforward(period) {
   audit('SOCIETY_CARRYFORWARD', period, '', summary);
   return summary;
 }
-
 // ===== 30_Calc.gs =====
 /**
  * 30_Calc.gs - pure payroll calculation (DESIGN.md section 5 and 6).
  * No SpreadsheetApp / Utilities usage. Global scope, Apps Script V8 style.
  * Internal helpers are prefixed calc_ to avoid collisions with other files.
  */
-
 var CALC_VERSION = 'CALC-1.0';
-
 var OUTPUT_COLUMNS = [
   'RUN_ID', 'PERIOD', 'POPULATION', 'EMP_ID', 'EMPLOYEE_NAME', 'DEPARTMENT', 'DESIGNATION',
   'WORKING_DAYS', 'PRESENT_DAYS', 'PHYSICAL_PRESENT_DAYS', 'WO_DAYS', 'PH_DAYS', 'EL', 'CL', 'SL',
@@ -5557,23 +5213,17 @@ var OUTPUT_COLUMNS = [
   'TOTAL_DEDUCTIONS', 'NET_PAY', 'EMPLOYER_PF', 'EMPLOYER_ESI', 'BONUS_PROVISION', 'GRATUITY_PROVISION',
   'FLAGS', 'CALC_VERSION', 'CALCULATED_AT'
 ];
-
 var CALC_EARNING_TYPES = ['ARREARS', 'DISPATCH_INCENTIVE', 'OTHER_ALLOWANCE', 'LEAVE_ENCASHMENT', 'OT_EXTRA_WORK', 'PRODUCTION_INCENTIVE'];
 var CALC_DEDUCTION_TYPES = ['TDS', 'OTHER_DEDUCTION', 'PENALTY', 'CANTEEN_EXTRA'];
-
 var CALC_STAFF_COMPONENTS = ['BASIC', 'HRA', 'CONVEYANCE', 'MEDICAL', 'EDUCATION', 'PRO_DEV', 'COMMUNICATION', 'UNIFORM', 'WASHING'];
-
 var CALC_COMMON_STATUTORY = ['PF_WAGE_CEILING', 'PF_EMPLOYEE_RATE', 'PF_MAX_EMPLOYEE', 'ESI_EMPLOYEE_RATE',
   'ESI_EXEMPT_ABOVE', 'ESI_EMPLOYER_RATE', 'PT_SLABS', 'PT_FEB_AMOUNT', 'MLWF_MONTHS', 'MLWF_EMPLOYEE_RATE'];
-
 /* ------------------------------------------------------------------ */
 /* Generic helpers                                                     */
 /* ------------------------------------------------------------------ */
-
 function calc_isBlank(v) {
   return v === null || v === undefined || (typeof v === 'string' && v.trim() === '');
 }
-
 /** blank -> 0 ; numeric (number or numeric string) -> number ; anything else -> NaN */
 function calc_num(v) {
   if (calc_isBlank(v)) return 0;
@@ -5585,11 +5235,9 @@ function calc_num(v) {
   }
   return NaN;
 }
-
 function calc_monthNames_() {
   return ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 }
-
 /** 'Feb' | 'February' | 'YYYY-MM' | 2 -> month number 1..12 (0 if unknown) */
 function calc_monthNum(m) {
   if (typeof m === 'number') return (m >= 1 && m <= 12) ? m : 0;
@@ -5599,14 +5247,12 @@ function calc_monthNum(m) {
   var idx = calc_monthNames_().indexOf(s.substring(0, 3).toLowerCase());
   return idx >= 0 ? idx + 1 : 0;
 }
-
 function calc_monthNameFromPeriod(period) {
   var n = calc_monthNum(period);
   if (!n) return '';
   var nm = calc_monthNames_()[n - 1];
   return nm.charAt(0).toUpperCase() + nm.substring(1);
 }
-
 /** Date | 'YYYY-MM' | 'YYYY-MM-DD' -> 'YYYY-MM' ('' if blank/unparseable) */
 function calc_periodKey(v) {
   if (calc_isBlank(v)) return '';
@@ -5619,16 +5265,13 @@ function calc_periodKey(v) {
   if (!m) return '';
   return m[1] + '-' + (Number(m[2]) < 10 ? '0' + Number(m[2]) : m[2]);
 }
-
 function calc_ex_(list, severity, code, message) {
   list.push({ severity: severity, code: code, message: message });
 }
-
 function calc_hasBlocker_(list) {
   for (var i = 0; i < list.length; i++) if (list[i].severity === 'BLOCKER') return true;
   return false;
 }
-
 function calc_setHas_(set, id) {
   if (!set) return false;
   if (typeof set.has === 'function') return set.has(id);
@@ -5636,7 +5279,6 @@ function calc_setHas_(set, id) {
   if (typeof set === 'object') return set[id] === true || set[id] === 1;
   return false;
 }
-
 /** Google Sheets ROUND semantics (half away from zero) with float-noise guard. */
 function roundSheets(x, digits) {
   if (typeof x !== 'number' || !isFinite(x)) return x;
@@ -5647,13 +5289,10 @@ function roundSheets(x, digits) {
   if (r === 0) return 0;
   return x < 0 ? -r : r;
 }
-
 function calc_r2_(x) { return roundSheets(x, 2); }
-
 /* ------------------------------------------------------------------ */
 /* Statutory configuration                                             */
 /* ------------------------------------------------------------------ */
-
 function requiredStatutoryKeys(population) {
   var common = CALC_COMMON_STATUTORY.slice();
   if (population === 'STAFF') {
@@ -5666,7 +5305,6 @@ function requiredStatutoryKeys(population) {
   }
   return [];
 }
-
 function calc_parseStatutoryValue_(key, raw) {
   if (key === 'PT_SLABS' || key === 'STAFF_COMPONENT_PCTS') {
     if (typeof raw === 'object' && raw !== null) return raw;
@@ -5686,7 +5324,6 @@ function calc_parseStatutoryValue_(key, raw) {
   if (s2 !== '' && !isNaN(Number(s2))) return Number(s2);
   return s2;
 }
-
 /**
  * Per key, the STATUTORY_CONFIG row that applies to the period: effective (EFFECTIVE_FROM <= period, EFFECTIVE_TO
  * blank or >= period), non-blank KEY and VALUE, highest VERSION (first row among equals).
@@ -5708,7 +5345,6 @@ function calc_statutoryWinners_(configRows, period) {
   });
   return best;
 }
-
 /**
  * configRows: [{KEY, VALUE, EFFECTIVE_FROM, EFFECTIVE_TO, VERSION, APPROVED_BY}]
  * Returns {values, missing, invalid, unapproved}. `missing` / `unapproved` are computed for `population` when given,
@@ -5738,23 +5374,19 @@ function resolveStatutory(configRows, period, population) {
   });
   return { values: values, missing: missing, invalid: invalid, unapproved: unapproved };
 }
-
 /** PAYROLL_RATE_PROFILE row approved by the user as the July 2026 proxy (VERSION_STATE USER_APPROVED_JULY_PROXY) - R28. */
 function calc_isProxyRate(rateRow) {
   return !!rateRow && /PROXY/i.test(String(rateRow.VERSION_STATE == null ? '' : rateRow.VERSION_STATE));
 }
-
 /** Rate profile approval: blank VERSION_STATE = no gate; any state containing APPROVED (not UNAPPROVED) counts as approved. */
 function calc_isRateApproved(rateRow) {
   var st = String(rateRow && rateRow.VERSION_STATE != null ? rateRow.VERSION_STATE : '').trim().toUpperCase();
   if (!st) return true;
   return /(^|[^A-Z])APPROVED/.test(st);
 }
-
 /* ------------------------------------------------------------------ */
 /* PT, efficiency                                                      */
 /* ------------------------------------------------------------------ */
-
 /** GENDER cell (M / F / Male / Female, any case) -> 'M' | 'F' | '' (blank or unrecognised: never guessed). */
 function normalizeGender(v) {
   var t = String(v == null ? '' : v).trim().toUpperCase();
@@ -5762,14 +5394,12 @@ function normalizeGender(v) {
   if (t === 'M' || t === 'MALE') return 'M';
   return '';
 }
-
 /** True when the Maharashtra women's PT exemption applies: GENDER F, PT_WOMEN_EXEMPT_UPTO configured, basis 0 < amount <= limit. */
 function ptWomenExempt(grossForPt, gender, cfg) {
   var g = Number(grossForPt), lim = cfg ? Number(cfg.PT_WOMEN_EXEMPT_UPTO) : NaN;
   if (cfg == null || cfg.PT_WOMEN_EXEMPT_UPTO === undefined || cfg.PT_WOMEN_EXEMPT_UPTO === null || cfg.PT_WOMEN_EXEMPT_UPTO === '') return false;
   return normalizeGender(gender) === 'F' && isFinite(lim) && isFinite(g) && g > 0 && g <= lim;
 }
-
 /** PT per DESIGN 5.1: 0 if gross 0, exempt (PT_EXEMPTIONS) or a woman up to PT_WOMEN_EXEMPT_UPTO; Feb flat; else slab on the given gross. */
 function ptAmount(grossForPt, monthName, empId, cfg, ptExemptSet, gender) {
   var g = Number(grossForPt);
@@ -5783,7 +5413,6 @@ function ptAmount(grossForPt, monthName, empId, cfg, ptExemptSet, gender) {
   }
   return slabs.length ? Number(slabs[slabs.length - 1].pt) : 0;
 }
-
 /** INFO exception when PT is 0 only because of the women's exemption (not when a PT_EXEMPTIONS row already exempts the employee). */
 function calc_ptInfo_(ex, ctx, basis, empId, cfg) {
   if (calc_setHas_(ctx.ptExemptSet, empId)) return;
@@ -5791,7 +5420,6 @@ function calc_ptInfo_(ex, ctx, basis, empId, cfg) {
     calc_ex_(ex, 'INFO', 'PT_WOMEN_EXEMPT', 'PT 0: female employee, PT basis ' + calc_r2_(Number(basis)) + ' <= ' + cfg.PT_WOMEN_EXEMPT_UPTO);
   }
 }
-
 /** Slab amount for floor(pct): highest configured percent <= floor(pct); none -> 0 (<81), >85 -> the 85 slab. It is the amount PAID (no deduction, no proration). */
 function efficiencySlab(pct, efficiencyConfigRows) {
   var p = Number(pct);
@@ -5805,11 +5433,9 @@ function efficiencySlab(pct, efficiencyConfigRows) {
   for (var i = 0; i < rows.length; i++) if (rows[i].pct <= f) amount = rows[i].amt;
   return amount;
 }
-
 /* ------------------------------------------------------------------ */
 /* Adjustments aggregation                                             */
 /* ------------------------------------------------------------------ */
-
 /**
  * rows: INPUT_ADJUSTMENTS rows {PAYROLL_MONTH, EMP_ID, ADJUSTMENT_TYPE, SIGNED_AMOUNT_INR, APPROVAL_STATUS}.
  * Returns {ARREARS..CANTEEN_EXTRA (numbers), exceptions: [...]}.
@@ -5840,20 +5466,16 @@ function aggregateAdjustments(rows, period, empId) {
   out.exceptions = exceptions;
   return out;
 }
-
 /* ------------------------------------------------------------------ */
 /* Words / hash                                                        */
 /* ------------------------------------------------------------------ */
-
 var CALC_ONES = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven',
   'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
 var CALC_TENS = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
-
 function calc_below100_(n) {
   if (n < 20) return CALC_ONES[n];
   return CALC_TENS[Math.floor(n / 10)] + (n % 10 ? ' ' + CALC_ONES[n % 10] : '');
 }
-
 function calc_wordsIndian_(n) {
   var parts = [];
   var crore = Math.floor(n / 10000000); n = n % 10000000;
@@ -5867,7 +5489,6 @@ function calc_wordsIndian_(n) {
   if (n) parts.push(calc_below100_(n));
   return parts.join(' ');
 }
-
 function amountToIndianWords(n) {
   if (typeof n !== 'number' || !isFinite(n)) return '';
   var neg = n < 0;
@@ -5875,7 +5496,6 @@ function amountToIndianWords(n) {
   if (v === 0) return 'Zero Rupees Only';
   return (neg ? 'Minus ' : '') + calc_wordsIndian_(v) + ' Rupees Only';
 }
-
 /** Canonical string of rows sorted by EMP_ID, excluding RUN_ID and CALCULATED_AT; hashed via injected sha256Fn. */
 function hashRows(rows, columns, sha256Fn) {
   var cols = (columns || OUTPUT_COLUMNS).filter(function (c) { return c !== 'RUN_ID' && c !== 'CALCULATED_AT'; });
@@ -5897,21 +5517,17 @@ function hashRows(rows, columns, sha256Fn) {
   });
   return sha256Fn(lines.join('\n'));
 }
-
 /* ------------------------------------------------------------------ */
 /* Shared calc plumbing                                                */
 /* ------------------------------------------------------------------ */
-
 /** Built-in category code -> calc method, used when the caller (a test, or the engine before config) gives no ctx.method. */
 var CALC_DEFAULT_METHODS = { STAFF: 'STAFF', PERMANENT_WORKER: 'PERMANENT_WORKER', CONSULTANT: 'CONSULTANT', PUNE_STAFF: 'PUNE_STAFF' };
-
 /** ctx.method (the CALC_METHOD of the category, set by the engine) or the built-in method of the population code. */
 function calc_methodOf_(ctx) {
   if (ctx && ctx.method) return String(ctx.method).trim().toUpperCase();
   var p = ctx && ctx.population ? String(ctx.population).trim() : '';
   return Object.prototype.hasOwnProperty.call(CALC_DEFAULT_METHODS, p) ? CALC_DEFAULT_METHODS[p] : '';
 }
-
 /** The output ROW's POPULATION is the category code (ctx.population); falls back to the method name. */
 function calc_newRow_(ctx, method) {
   var row = {};
@@ -5926,7 +5542,6 @@ function calc_newRow_(ctx, method) {
   row.CALC_VERSION = CALC_VERSION;
   return row;
 }
-
 /**
  * Reads and validates attendance/feeds/adjustments. Writes attendance columns onto row.
  * Returns plain numbers (0 for blank), pp = null if blank.
@@ -5936,7 +5551,6 @@ function calc_readInputs_(ctx, method, row, ex) {
   var att = ctx.attendance || {};
   var adj = ctx.adjustments || {};
   var inp = {};
-
   function read(label, v, allowNegative) {
     var n = calc_num(v);
     if (isNaN(n)) {
@@ -5949,7 +5563,6 @@ function calc_readInputs_(ctx, method, row, ex) {
     }
     return n;
   }
-
   var wd = calc_num(ctx.workingDays);
   if (calc_isBlank(ctx.workingDays) || isNaN(wd) || wd <= 0) {
     calc_ex_(ex, 'BLOCKER', 'INVALID_WORKING_DAYS', 'WORKING_DAYS must be a positive number for ' + population);
@@ -5971,9 +5584,7 @@ function calc_readInputs_(ctx, method, row, ex) {
   inp.advance = read('ADVANCE', ctx.advance);
   var types = CALC_EARNING_TYPES.concat(CALC_DEDUCTION_TYPES);
   types.forEach(function (t) { inp[t] = read('ADJUSTMENT ' + t, adj[t], true); });
-
   inp.w = inp.present + inp.ph + inp.el + inp.cl + inp.sl + inp.plo + (method === 'PERMANENT_WORKER' ? 0 : inp.wo);
-
   row.WORKING_DAYS = wd || null;
   row.PRESENT_DAYS = inp.present;
   row.PHYSICAL_PRESENT_DAYS = inp.pp;
@@ -5985,7 +5596,6 @@ function calc_readInputs_(ctx, method, row, ex) {
   row.PAID_LEAVE_OTHER = inp.plo;
   row.ABSENT_LWP_DAYS = inp.lwp;
   row.WORKED_PAYABLE_DAYS = inp.w;
-
   if (wd > 0 && inp.w > wd) {
     if (method === 'PERMANENT_WORKER') {
       calc_ex_(ex, 'BLOCKER', 'WORKED_EXCEEDS_WORKING_DAYS', 'Worked days ' + inp.w + ' exceed working days ' + wd);
@@ -5995,7 +5605,6 @@ function calc_readInputs_(ctx, method, row, ex) {
   }
   return inp;
 }
-
 function calc_checkCfg_(method, cfg, ex) {
   var missing = requiredStatutoryKeys(method).filter(function (k) {
     return !cfg || cfg[k] === undefined || cfg[k] === null;
@@ -6004,7 +5613,6 @@ function calc_checkCfg_(method, cfg, ex) {
     calc_ex_(ex, 'BLOCKER', 'MISSING_STATUTORY_KEY', 'Missing statutory keys: ' + missing.join(', '));
   }
 }
-
 function calc_writeAdjustments_(row, inp) {
   row.OT_HOURS = inp.ot;
   row.ARREARS = inp.ARREARS;
@@ -6019,7 +5627,6 @@ function calc_writeAdjustments_(row, inp) {
   row.TDS = inp.TDS;
   row.OTHER_DEDUCTION = inp.OTHER_DEDUCTION + inp.PENALTY + inp.CANTEEN_EXTRA;
 }
-
 function calc_finalize_(row, ex) {
   var bad = [];
   OUTPUT_COLUMNS.forEach(function (c) {
@@ -6037,21 +5644,17 @@ function calc_finalize_(row, ex) {
   row.FLAGS = codes.join(';');
   return { row: row, exceptions: ex };
 }
-
 /* Shared PF / statutory pieces */
 function calc_pf_(wage, cfg, rate) {
   return wage <= cfg.PF_WAGE_CEILING ? wage * rate : cfg.PF_MAX_EMPLOYEE;
 }
-
 function calc_mlwf_(period, cfg) {
   var m = calc_monthNum(period);
   return (cfg.MLWF_MONTHS || []).indexOf(m) >= 0 ? Number(cfg.MLWF_EMPLOYEE_RATE) : 0;
 }
-
 /* ------------------------------------------------------------------ */
 /* STAFF                                                               */
 /* ------------------------------------------------------------------ */
-
 function calcStaff(ctx) {
   var ex = [];
   var row = calc_newRow_(ctx, 'STAFF');
@@ -6083,19 +5686,16 @@ function calcStaff(ctx) {
     });
   }
   if (calc_hasBlocker_(ex)) return calc_finalize_(row, ex);
-
   var wd = inp.wd, w = inp.w;
   var gross = fg * w / wd;
   var earned = {};
   CALC_STAFF_COMPONENTS.forEach(function (c) { earned[c] = roundSheets(gross * pcts[c]); row[c] = earned[c]; });
-
   var pfWage = 0;
   (cfg.STAFF_PF_WAGE_COMPONENTS || []).forEach(function (c) {
     if (earned[c] === undefined) calc_ex_(ex, 'BLOCKER', 'UNKNOWN_PF_COMPONENT', 'Unknown PF wage component ' + c);
     else pfWage += earned[c];
   });
   if (calc_hasBlocker_(ex)) return calc_finalize_(row, ex);
-
   var ot = (basicPm / wd / 8) * Number(cfg.STAFF_OT_MULTIPLIER) * inp.ot;
   var pf = calc_pf_(pfWage, cfg, Number(cfg.PF_EMPLOYEE_RATE));
   var esi = fg <= cfg.ESI_EXEMPT_ABOVE ? roundSheets(fg * cfg.ESI_EMPLOYEE_RATE / wd * w) : 0;
@@ -6107,7 +5707,6 @@ function calcStaff(ctx) {
   var extras = inp.ARREARS + inp.DISPATCH_INCENTIVE + inp.OTHER_ALLOWANCE + inp.LEAVE_ENCASHMENT +
     inp.PRODUCTION_INCENTIVE + inp.OT_EXTRA_WORK;
   var totalEarn = gross + ot + extras;
-
   calc_writeAdjustments_(row, inp);
   row.FIXED_GROSS = fg;
   row.GROSS_EARNINGS = calc_r2_(gross);
@@ -6125,11 +5724,9 @@ function calcStaff(ctx) {
   row.GRATUITY_PROVISION = roundSheets(earned.BASIC * cfg.GRATUITY_RATE_STAFF);
   return calc_finalize_(row, ex);
 }
-
 /* ------------------------------------------------------------------ */
 /* PERMANENT_WORKER                                                    */
 /* ------------------------------------------------------------------ */
-
 function calcWorker(ctx) {
   var ex = [];
   var row = calc_newRow_(ctx, 'PERMANENT_WORKER');
@@ -6156,9 +5753,9 @@ function calcWorker(ctx) {
     }
   }
   if (inp.pp === null) calc_ex_(ex, 'BLOCKER', 'MISSING_PHYSICAL_PRESENT_DAYS', 'PHYSICAL_PRESENT_DAYS is required for VDA');
-
   // Production (efficiency) pay = the slab amount for floor(pct) from EFFICIENCY_CONFIG: <81 -> 0, 81..85 -> slab,
-  // >85 -> the 85 slab. It is an earning; there is NO deduction and NO proration. No % submitted -> 0 + WARN.
+  // >85 -> the 85 slab. It is an earning, prorated by PHYSICAL present days / WORKING_DAYS (capped at the slab; leave, PH
+  // and week-off do not count), as the old salary sheet pays it. No deduction line. No % submitted -> 0 + WARN.
   var pct = ctx.efficiencyPct;
   var pctNum = calc_isBlank(pct) ? NaN : calc_num(pct);
   var pctMissing = calc_isBlank(pct);
@@ -6176,7 +5773,6 @@ function calcWorker(ctx) {
     calc_ex_(ex, 'WARN', 'PHYSICAL_DAYS_FROM_EFFICIENCY_FORM', 'PHYSICAL_PRESENT_DAYS taken from the efficiency form override');
   }
   if (calc_hasBlocker_(ex)) return calc_finalize_(row, ex);
-
   var wd = inp.wd, w = inp.w, pp = inp.pp;
   var basic = roundSheets(m.BASIC / wd * w);
   var hra = roundSheets(m.HRA / wd * w);
@@ -6186,14 +5782,13 @@ function calcWorker(ctx) {
   var heat = m.HEAT === 150 ? roundSheets(w * cfg.WORKER_HEAT_RATE) : 0;
   var vda = roundSheets(cfg.WORKER_VDA_RATE * pp);
   var eligible = pctMissing ? 0 : efficiencySlab(pctNum, ctx.efficiencyConfig);
-  var prod = eligible;
+  var prod = wd > 0 ? Math.min(eligible, roundSheets(eligible * pp / wd)) : 0;
   var ap = basic + hra + conv + wash + edu;
   // OT rate uses the CURRENT VDA rate (WORKER_VDA_RATE per day) x working days, not the master's monthly VDA
   var ot = ((m.BASIC + Number(cfg.WORKER_VDA_RATE) * wd) / wd / 8) * Number(cfg.WORKER_OT_MULTIPLIER) * inp.ot;
   var extras = inp.DISPATCH_INCENTIVE + inp.OTHER_ALLOWANCE + inp.LEAVE_ENCASHMENT + inp.ARREARS +
     inp.PRODUCTION_INCENTIVE + inp.OT_EXTRA_WORK;
   var totalEarn = roundSheets(ap + heat + vda + prod + ot + extras);
-
   var pfWage = basic + vda;
   var pf = roundSheets(calc_pf_(pfWage, cfg, Number(cfg.PF_EMPLOYEE_RATE)));
   var esiApplies = fg <= cfg.ESI_EXEMPT_ABOVE;
@@ -6204,7 +5799,6 @@ function calcWorker(ctx) {
   var mlwf = calc_mlwf_(ctx.period, cfg);
   var otherDed = inp.OTHER_DEDUCTION + inp.PENALTY + inp.CANTEEN_EXTRA;
   var ded = pf + esi + pt + inp.canteen + inp.society + inp.advance + mlwf + inp.TDS + otherDed;
-
   calc_writeAdjustments_(row, inp);
   row.FIXED_GROSS = fg;
   row.BASIC = basic; row.HRA = hra; row.CONVEYANCE = conv; row.WASHING = wash; row.EDUCATION = edu;
@@ -6228,11 +5822,9 @@ function calcWorker(ctx) {
   row.GRATUITY_PROVISION = roundSheets(pfWage * cfg.GRATUITY_RATE_WORKER);
   return calc_finalize_(row, ex);
 }
-
 /* ------------------------------------------------------------------ */
 /* CONSULTANT / PUNE_STAFF                                             */
 /* ------------------------------------------------------------------ */
-
 function calc_simple_(ctx, method) {
   var ex = [];
   var population = ctx.population || method;
@@ -6271,7 +5863,6 @@ function calc_simple_(ctx, method) {
       'DISPATCH_INCENTIVE / LEAVE_ENCASHMENT are not payable for ' + population);
   }
   if (calc_hasBlocker_(ex)) return calc_finalize_(row, ex);
-
   var wd = inp.wd, w = inp.w;
   var gross, ot;
   if (basis === 'DAILY_RATE') {
@@ -6286,7 +5877,6 @@ function calc_simple_(ctx, method) {
   var otherDed = inp.OTHER_DEDUCTION + inp.PENALTY + inp.CANTEEN_EXTRA + inp.TDS;
   var ded = inp.canteen + inp.society + inp.advance + otherDed;
   var extras = inp.OTHER_ALLOWANCE + inp.PRODUCTION_INCENTIVE + inp.OT_EXTRA_WORK + inp.ARREARS;
-
   calc_writeAdjustments_(row, inp);
   row.PAY_BASIS = basis;
   row.GROSS_EARNINGS = calc_r2_(gross);
@@ -6298,10 +5888,8 @@ function calc_simple_(ctx, method) {
   row.EMPLOYER_PF = 0; row.EMPLOYER_ESI = 0; row.BONUS_PROVISION = 0; row.GRATUITY_PROVISION = 0;
   return calc_finalize_(row, ex);
 }
-
 function calcConsultant(ctx) { return calc_simple_(ctx, 'CONSULTANT'); }
 function calcPune(ctx) { return calc_simple_(ctx, 'PUNE_STAFF'); }
-
 function calcEmployee(ctx) {
   switch (calc_methodOf_(ctx)) {
     case 'STAFF': return calcStaff(ctx);
@@ -6315,7 +5903,6 @@ function calcEmployee(ctx) {
       return calc_finalize_(row, ex);
   }
 }
-
 // ===== 31_Readiness.gs =====
 /**
  * 31_Readiness.gs - payroll readiness (DESIGN section 3). buildReadiness is pure; checkReadiness gathers inputs
@@ -6339,11 +5926,8 @@ var RDY_COVERED_CODES = ['SALARY_NOT_APPROVED', 'NEGATIVE_NET_PAY', 'MISSING_ATT
   'DUPLICATE_MASTER_ID', 'OT_EXCEPTION', 'CANTEEN_EXCEPTION', 'EFFICIENCY_EXCEPTION', 'LEAVE_EXCEPTION',
   'ATTENDANCE_DISPUTE', 'MISSING_SALARY_STRUCTURE', 'ZERO_SALARY_STRUCTURE', 'MISSING_RATE_PROFILE', 'ZERO_RATE',
   'BLOCK_NONZERO_OT_UNTIL_ACCOUNTS_CONFIRM'];
-
 // ---------------------------------------------------------------- pure helpers
-
 function rdy_id_(v) { return String(v == null ? '' : v).trim(); }
-
 /** blank -> 0; numeric -> number; anything else -> NaN. */
 function rdy_num_(v) {
   if (v === '' || v == null) return 0;
@@ -6352,20 +5936,17 @@ function rdy_num_(v) {
   if (s === '' || isNaN(Number(s))) return NaN;
   return Number(s);
 }
-
 function rdy_uniq_(arr) {
   var seen = {}, out = [];
   arr.forEach(function (x) { if (!seen[x]) { seen[x] = true; out.push(x); } });
   return out;
 }
-
 /** Up to 20 items then ", +N more". */
 function rdy_list_(items) {
   var a = items || [];
   var head = a.slice(0, RDY_MAX_IDS).join(', ');
   return a.length > RDY_MAX_IDS ? head + ', +' + (a.length - RDY_MAX_IDS) + ' more' : head;
 }
-
 /** blockers = global (BLOCKED), holds = employee-level (HOLD), warns (WARN). Precedence BLOCKED > HOLD > WARN > READY. */
 function rdy_res_(blockers, warns, okDetail, holds) {
   holds = holds || [];
@@ -6378,27 +5959,23 @@ function rdy_res_(blockers, warns, okDetail, holds) {
   if (warns.length) return { status: 'WARN', detail: parts.join(' | ') };
   return { status: 'READY', detail: okDetail || 'OK' };
 }
-
 function rdy_set_(list) {
   var s = {};
   if (Array.isArray(list)) list.forEach(function (x) { s[rdy_id_(x)] = true; });
   else if (list && typeof list === 'object') Object.keys(list).forEach(function (k) { if (list[k]) s[k] = true; });
   return s;
 }
-
 function rdy_worked_(row, method) {
   var n = function (k) { return rdy_num_(row[k]); };
   var w = n('PRESENT_DAYS') + n('EL_AVAILED') + n('CL_AVAILED') + n('SL_AVAILED') + n('PH') + n('PAID_LEAVE_OTHER');
   if (method !== 'PERMANENT_WORKER') w += n('WEEK_OFF');
   return w;
 }
-
 /** CALC_METHOD of the population under check (inputs.method, else the configured / built-in method of the category). */
 function rdy_method_(inputs) {
   if (inputs.method) return String(inputs.method).trim().toUpperCase();
   return typeof categoryMethod === 'function' ? (categoryMethod(inputs.population) || inputs.population) : inputs.population;
 }
-
 /**
  * Pay-structure approval gate shared by the readiness check and the engine. ids = the population's employee ids;
  * pay = {id: SALARY_STRUCTURE row or PAYROLL_RATE_PROFILE row}; salaryBased = the method reads SALARY_STRUCTURE
@@ -6419,9 +5996,7 @@ function rdy_payGate_(ids, pay, salaryBased) {
   var mode = !unapproved.length ? 'OK' : (approved === 0 ? 'BLOCK' : 'HOLD');
   return { unapproved: unapproved, approvedCount: approved, mode: mode };
 }
-
 function rdy_salaryBased_(method) { return method === 'STAFF' || method === 'PERMANENT_WORKER'; }
-
 /** Attendance rows relevant to this population (its category, or unknown category and not active elsewhere). */
 function rdy_popAttendance_(inputs, rosterSet) {
   var pop = inputs.population;
@@ -6435,9 +6010,7 @@ function rdy_popAttendance_(inputs, rosterSet) {
     return false;
   });
 }
-
 // ---------------------------------------------------------------- the 12 checks
-
 function rdy_check1_(inputs) {
   var row = inputs.periodCategoryRow;
   if (!row) return { status: 'BLOCKED', detail: 'No PAYROLL_PERIOD_CATEGORY row for ' + inputs.period + ' x ' + inputs.population };
@@ -6449,7 +6022,6 @@ function rdy_check1_(inputs) {
   if (wd > dim) return { status: 'BLOCKED', detail: 'WORKING_DAYS ' + wd + ' exceeds days in month ' + dim };
   return { status: 'READY', detail: 'WORKING_DAYS=' + wd };
 }
-
 function rdy_check2_(inputs, ctx) {
   var counts = {};
   ctx.attRows.forEach(function (r) { var id = rdy_id_(r.EMP_ID); counts[id] = (counts[id] || 0) + 1; });
@@ -6462,7 +6034,6 @@ function rdy_check2_(inputs, ctx) {
   if (unknown.length) b.push('unknown/inactive EMP_ID in attendance: ' + rdy_list_(unknown));
   return rdy_res_(b, [], ctx.rosterIds.length + ' employees covered', h);
 }
-
 function rdy_check3_(inputs, ctx) {
   var pop = inputs.population, method = rdy_method_(inputs), dim = daysInMonth(inputs.period);
   var wd = inputs.periodCategoryRow ? rdy_num_(inputs.periodCategoryRow.WORKING_DAYS) : NaN;
@@ -6493,7 +6064,6 @@ function rdy_check3_(inputs, ctx) {
   }
   return rdy_res_([], w, ctx.attRows.length + ' rows approved and valid', h);
 }
-
 function rdy_check4_(inputs, ctx) {
   var m = inputs.dailyMissingByEmp;
   if (m == null) return { status: 'READY', detail: 'No daily attendance data for period (monthly entry)' };
@@ -6501,7 +6071,6 @@ function rdy_check4_(inputs, ctx) {
     .map(function (id) { return id + '(' + m[id].length + ' dates, from ' + m[id][0] + ')'; });
   return rdy_res_([], [], 'Daily attendance complete', bad.length ? ['missing daily dates: ' + rdy_list_(bad)] : []);
 }
-
 function rdy_check5_(inputs, ctx) {
   var method = rdy_method_(inputs);
   var missing = [], zero = [];
@@ -6524,7 +6093,6 @@ function rdy_check5_(inputs, ctx) {
   if (zero.length) h.push('zero pay structure: ' + rdy_list_(zero));
   return rdy_res_([], [], 'Pay structure present for all', h);
 }
-
 function rdy_check6_(inputs) {
   var feeds = RDY_REQUIRED_FEEDS.slice();
   if (rdy_method_(inputs) === 'PERMANENT_WORKER') feeds.push('EFFICIENCY');
@@ -6536,7 +6104,6 @@ function rdy_check6_(inputs) {
   });
   return rdy_res_(open.length ? ['feeds not COMPLETE: ' + open.join(', ')] : [], [], 'All required feeds COMPLETE');
 }
-
 function rdy_check7_(inputs, ctx) {
   var all = inputs.allActiveIds ? rdy_set_(inputs.allActiveIds) : null;
   var own = [], unknown = [];
@@ -6554,7 +6121,6 @@ function rdy_check7_(inputs, ctx) {
   var w = inputs.pendingOtCount > 0 ? ['pending OT events: ' + inputs.pendingOtCount] : [];
   return rdy_res_(b, w, 'No OT exceptions', h);
 }
-
 function rdy_check8_(inputs) {
   var pop = inputs.population;
   var required = requiredStatutoryKeys(rdy_method_(inputs));
@@ -6569,7 +6135,6 @@ function rdy_check8_(inputs) {
   }
   return rdy_res_(b, [], 'All statutory keys present and approved');
 }
-
 function rdy_check9_(inputs, ctx) {
   var counts = {};
   (inputs.roster || []).forEach(function (e) { var id = rdy_id_(e.EMP_ID); counts[id] = (counts[id] || 0) + 1; });
@@ -6580,7 +6145,6 @@ function rdy_check9_(inputs, ctx) {
   });
   return rdy_res_([], [], 'No duplicates', dups.length ? ['duplicate active EMP_ID in EMPLOYEE_MASTER: ' + rdy_list_(dups)] : []);
 }
-
 function rdy_check10_(inputs, ctx) {
   if (rdy_method_(inputs) !== 'CONSULTANT') return { status: 'READY', detail: 'Not applicable' };
   var ot = inputs.otHoursByEmp || {};
@@ -6593,7 +6157,6 @@ function rdy_check10_(inputs, ctx) {
   return rdy_res_([], [], 'No monthly consultant OT',
     bad.length ? ['monthly consultant with OT hours (BLOCK_NONZERO_OT_UNTIL_ACCOUNTS_CONFIRM): ' + rdy_list_(bad)] : []);
 }
-
 function rdy_check11_(inputs) {
   if (rdy_method_(inputs) !== 'PERMANENT_WORKER') return { status: 'READY', detail: 'Not applicable' };
   var rows = inputs.efficiencyConfigRows || [];
@@ -6605,7 +6168,6 @@ function rdy_check11_(inputs) {
   }
   return { status: 'READY', detail: 'EFFICIENCY_CONFIG CONFIRMED' };
 }
-
 function rdy_check12_(inputs) {
   if (!inputs.calcResults) return { status: 'READY', detail: 'No draft calculated yet' };
   var neg = [];
@@ -6616,7 +6178,6 @@ function rdy_check12_(inputs) {
   });
   return rdy_res_([], [], 'No negative net pay', neg.length ? ['negative net pay: ' + rdy_list_(neg)] : []);
 }
-
 /**
  * Sheet rules R11 / R27 / PROCESS_FLOW 1.0: pay structures must be approved before they are used.
  * SALARY_STRUCTURE categories: the effective row needs HR_APPROVED_BY. PAYROLL_RATE_PROFILE categories: VERSION_STATE
@@ -6643,7 +6204,6 @@ function rdy_check13_(inputs, ctx) {
   }
   return rdy_res_(b, w, 'Pay structure approved', h);
 }
-
 /** Splits exception rows into employees of this population (known) and unattributable ones (unknown). */
 function rdy_exceptionList_(rows, ctx, allowUnknown) {
   var known = [], unknown = [];
@@ -6655,7 +6215,6 @@ function rdy_exceptionList_(rows, ctx, allowUnknown) {
   });
   return { known: known, unknown: unknown };
 }
-
 /**
  * Canteen / efficiency: when the LATEST response of an employee is invalid (EXCEPTION row) there is no fallback to an
  * older valid one. The exception holds the employee (HOLD); unknown / inactive EMP_IDs cannot be attributed and block
@@ -6673,7 +6232,6 @@ function rdy_check14_(inputs, ctx) {
   if (eff.known.length) h.push('efficiency EXCEPTION rows (' + eff.known.length + '): ' + rdy_list_(eff.known));
   return rdy_res_(b, [], 'No canteen / efficiency exceptions', h);
 }
-
 /** Leave sync: current EXCEPTION rows in INPUT_LEAVE hold the employee; an unreachable leave source blocks the population. */
 function rdy_check15_(inputs, ctx) {
   var all = inputs.allActiveIds ? rdy_set_(inputs.allActiveIds) : null;
@@ -6684,7 +6242,6 @@ function rdy_check15_(inputs, ctx) {
   if (lv.known.length) h.push('leave EXCEPTION rows (' + lv.known.length + '): ' + rdy_list_(lv.known));
   return rdy_res_(b, [], 'No leave exceptions', h);
 }
-
 /** Daily-vs-register attendance disputes (October onward): each unresolved dispute holds that employee. */
 function rdy_check16_(inputs, ctx) {
   var h = [];
@@ -6694,7 +6251,6 @@ function rdy_check16_(inputs, ctx) {
   });
   return rdy_res_([], [], 'No open attendance disputes', h.length ? ['attendance disputes (' + h.length + '): ' + rdy_list_(h)] : []);
 }
-
 /**
  * Extra row (only when calcResults supplied): BLOCKED for global calculation problems (GLOBAL_BLOCKER_CODES), HOLD for
  * the other employee-level problems that have no dedicated check.
@@ -6714,7 +6270,6 @@ function rdy_calcBlockers_(inputs) {
   return rdy_res_(blockers.length ? ['calculation blockers: ' + rdy_list_(blockers)] : [], [], 'No calculation blockers',
     holds.length ? ['calculation holds: ' + rdy_list_(holds)] : []);
 }
-
 /**
  * inputs = {period, population, roster, allActiveIds?, masterDuplicateIds?, periodCategoryRow, attendanceRows,
  *   dailyMissingByEmp (null = no daily data), salaryByEmp, rateByEmp, feedStatus, otExceptionRows, otHoursByEmp,
@@ -6734,7 +6289,6 @@ function buildReadiness(inputs) {
   var scoped = {};
   Object.keys(inputs).forEach(function (k) { scoped[k] = inputs[k]; });
   scoped.roster = roster;
-
   var results = [
     rdy_check1_(scoped), rdy_check2_(scoped, ctx), rdy_check3_(scoped, ctx), rdy_check4_(scoped, ctx),
     rdy_check5_(scoped, ctx), rdy_check6_(scoped), rdy_check7_(scoped, ctx), rdy_check8_(scoped),
@@ -6754,7 +6308,6 @@ function buildReadiness(inputs) {
   }
   return out;
 }
-
 /** Summary of readiness rows: {blocked, hold, warn, ready, byPopulation:{pop:{blocked,hold,warn,ready}}}. */
 function rdy_summarize_(rows) {
   var s = { blocked: 0, hold: 0, warn: 0, ready: 0, byPopulation: {} };
@@ -6765,9 +6318,7 @@ function rdy_summarize_(rows) {
   });
   return s;
 }
-
 // ---------------------------------------------------------------- sheet-touching entry point
-
 /**
  * checkReadiness(period, population?) - runs the checks for one or all populations, rewrites the PAYROLL_READINESS
  * rows of that period (and those populations only), returns {period, blocked, warn, ready, byPopulation, rows}.
@@ -6807,7 +6358,6 @@ function checkReadiness(period, population, opts) {
   audit('READINESS', period, population || '', { blocked: sum.blocked, hold: sum.hold, warn: sum.warn, ready: sum.ready });
   return res;
 }
-
 // ===== 32_Engine.gs =====
 /**
  * 32_Engine.gs - payroll engine orchestration (DESIGN sections 5-7). Pure joiners first (buildEngineContexts,
@@ -6831,25 +6381,20 @@ var ENGINE_ATT_FIELDS = ['PRESENT_DAYS', 'PHYSICAL_PRESENT_DAYS', 'WEEK_OFF', 'P
   'SL_AVAILED', 'PAID_LEAVE_OTHER', 'ABSENT_LWP_DAYS'];
 var ENGINE_PERIOD_CAT_COLUMNS = ['DRAFT_RUN_ID', 'DRAFT_HASH', 'HR_APPROVED_BY', 'HR_APPROVED_AT',
   'ACCOUNTS_APPROVED_BY', 'ACCOUNTS_APPROVED_AT'];
-
 // ---------------------------------------------------------------- pure
-
 function engine_id_(v) { return String(v == null ? '' : v).trim(); }
-
 function engine_dateLo_(v) {
   var d = toIsoDate(v);
   if (d) return d;
   var p = normalizePeriod(v);
   return p ? p + '-01' : '';
 }
-
 function engine_dateHi_(v) {
   var d = toIsoDate(v);
   if (d) return d;
   var p = normalizePeriod(v);
   return p ? periodEnd(p) : '';
 }
-
 /**
  * Effective-dated pick (DESIGN section 1): per EMP_ID the row with the latest EFFECTIVE_FROM <= period end and
  * (EFFECTIVE_TO blank or >= period start). Rows with blank/unparseable EFFECTIVE_FROM are ignored. Ties: later row.
@@ -6870,7 +6415,6 @@ function engine_pickSalary(rows, period) {
   Object.keys(best).forEach(function (k) { out[k] = best[k].row; });
   return out;
 }
-
 /**
  * Rate profile. Without a period: single current row per EMP_ID (last row wins). With a period the rows are effective-
  * dated like SALARY_STRUCTURE: per EMP_ID the row with the latest EFFECTIVE_FROM <= period end (a blank EFFECTIVE_FROM is a
@@ -6896,7 +6440,6 @@ function engine_pickRate(rows, period) {
   Object.keys(best).forEach(function (k) { out[k] = best[k].row; });
   return out;
 }
-
 /** PT_EXEMPTIONS rows active in the period -> {EMP_ID: true}. */
 function engine_ptExemptSet(rows, period) {
   var start = periodStart(period), end = periodEnd(period), out = {};
@@ -6910,7 +6453,6 @@ function engine_ptExemptSet(rows, period) {
   });
   return out;
 }
-
 /**
  * EMPLOYEE_MASTER rows -> {all: active entries in known populations (duplicates kept), duplicateIds, allActiveIds,
  * joinersExcluded, dojWarnings}. With a period, employees whose DOJ is after the period end are excluded; an
@@ -6958,7 +6500,6 @@ function engine_rosterFromMaster(rows, period) {
   return { all: all, duplicateIds: Object.keys(counts).filter(function (k) { return counts[k] > 1; }),
     allActiveIds: Object.keys(counts), joinersExcluded: excluded, dojWarnings: warnings, unknownCategory: unknownCategory };
 }
-
 /**
  * Joins everything into calcEmployee ctx objects (field names as 30_Calc.gs reads them).
  * args = {period, population, workingDays, employees[{EMP_ID,EMPLOYEE_NAME,DEPARTMENT,DESIGNATION}],
@@ -7017,13 +6558,11 @@ function buildEngineContexts(args) {
     return ctx;
   });
 }
-
 function engine_prevPeriod(period) {
   var p = parsePeriod(period);
   var y = p.month === 1 ? p.year - 1 : p.year, m = p.month === 1 ? 12 : p.month - 1;
   return y + '-' + pad2_(m);
 }
-
 function engine_feedStatusMap(rows, period) {
   var map = {};
   (rows || []).forEach(function (r) {
@@ -7033,19 +6572,16 @@ function engine_feedStatusMap(rows, period) {
   });
   return map;
 }
-
 function engine_call_(name, args) {
   var fn = (typeof globalThis !== 'undefined' ? globalThis : this)[name];
   if (typeof fn !== 'function') throw new Error('Feed reader ' + name + ' (20_Feeds.gs) is not loaded');
   return fn.apply(null, args);
 }
-
 /** Like engine_call_ but returns dflt when the (optional) reader is not loaded. */
 function engine_callOpt_(name, args, dflt) {
   var fn = (typeof globalThis !== 'undefined' ? globalThis : this)[name];
   return typeof fn === 'function' ? fn.apply(null, args) : dflt;
 }
-
 /** Everything derived from the raw sheet bundle for one population. */
 function engine_derive_(src, pop) {
   var period = src.period;
@@ -7108,19 +6644,16 @@ function engine_derive_(src, pop) {
   }
   return d;
 }
-
 function engine_periodCatRow_(src, pop) {
   var rows = src.periodCat || [];
   for (var i = 0; i < rows.length; i++) if (engine_id_(rows[i].PAYROLL_CATEGORY) === pop) return rows[i];
   return null;
 }
-
 /** True when the category row comes from PAYROLL_CATEGORY_CONFIG and its APPROVED_BY is blank (owner sign-off missing). */
 function engine_categoryUnapproved_(pop) {
   var e = categoryEntry(pop);
   return !!e && e.fromSheet === true && !e.approvedBy;
 }
-
 /** Pending OT events for pop (+ unattributable ones) from the OT_PENDING_<period> control value written by syncOtFromForm. */
 function engine_pendingOt_(src, pop) {
   var o = {};
@@ -7129,7 +6662,6 @@ function engine_pendingOt_(src, pop) {
   var n = Number(o[pop]) + Number(o.UNKNOWN || 0);
   return isFinite(n) && n > 0 ? n : 0;
 }
-
 /** Inputs for buildReadiness (31_Readiness.gs) for one population. */
 function engine_readinessInputs_(src, pop, calcResults) {
   var d = engine_derive_(src, pop);
@@ -7151,18 +6683,22 @@ function engine_readinessInputs_(src, pop, calcResults) {
     attendanceDisputes: d.disputes
   };
 }
-
 /**
  * Calculates one population. Returns {rows (OUTPUT_COLUMNS objects), exceptions (PAYROLL_EXCEPTIONS objects),
  * results ([{row, exceptions}]), ctxs}. Engine-level checks (missing attendance, duplicate master id,
  * unapproved attendance, adjustment problems) are merged into the calc exceptions.
  */
-function engine_calcPopulation(src, pop, runId, calcAt) {
+function engine_calcPopulation(src, pop, runId, calcAt, forceInclude) {
   var d = engine_derive_(src, pop);
   var pc = engine_periodCatRow_(src, pop);
   var dupSet = {}, dojWarn = {};
   (src.roster.duplicateIds || []).forEach(function (x) { dupSet[x] = true; });
   d.employees.forEach(function (e) { if (e.DOJ_WARN) dojWarn[e.EMP_ID] = e.DOJ_WARN; });
+  var forceSet = null;
+  if (forceInclude && forceInclude.length) {
+    forceSet = {};
+    forceInclude.forEach(function (id) { forceSet[engine_id_(id).toUpperCase()] = true; });
+  }
   var ctxs = buildEngineContexts({
     period: src.period, population: pop, method: d.method, workingDays: pc ? pc.WORKING_DAYS : '', employees: d.employees,
     attendanceByEmp: d.attendanceByEmp, salaryByEmp: d.salaryByEmp, rateByEmp: d.rateByEmp, otByEmp: d.otByEmp,
@@ -7184,6 +6720,7 @@ function engine_calcPopulation(src, pop, runId, calcAt) {
   ctxs.forEach(function (ctx) {
     var res = calcEmployee(ctx);
     var id = ctx.emp.EMP_ID;
+    var force = !!(forceSet && forceSet[engine_id_(id).toUpperCase()]);
     var extra = [];
     var hold = function (code, message) { extra.push({ severity: 'HOLD', code: code, message: message }); };
     if (!ctx.hasAttendance) hold('MISSING_ATTENDANCE', 'No INPUT_ATTENDANCE row');
@@ -7219,8 +6756,18 @@ function engine_calcPopulation(src, pop, runId, calcAt) {
         ? { severity: 'HOLD', code: e.code, message: e.message } : e;
     });
     var row = res.row;
+    if (force) {
+      // READY_TO_RECALC: bypass the employee-level HOLD gates for this run so a resolved clarification is paid
+      all = all.filter(function (e) { return e.severity !== 'HOLD'; });
+    }
     var isHeld = all.some(function (e) { return e.severity === 'HOLD'; });
     var isBlocked = all.some(function (e) { return e.severity === 'BLOCKER'; });
+    // a force-included employee with no payable NET_PAY stays held (the calc could not pay them cleanly)
+    if (force && !isHeld && !isBlocked &&
+        (row.NET_PAY === null || row.NET_PAY === undefined || row.NET_PAY === '' || !isFinite(Number(row.NET_PAY)))) {
+      all.push({ severity: 'HOLD', code: 'FORCE_INCLUDE_NO_NET', message: 'READY_TO_RECALC but no payable NET_PAY was computed' });
+      isHeld = true;
+    }
     if (isHeld || isBlocked) row.NET_PAY = null;
     var seen = {}, codes = isHeld ? ['HOLD'] : [];
     if (isHeld) seen.HOLD = true;
@@ -7231,7 +6778,8 @@ function engine_calcPopulation(src, pop, runId, calcAt) {
     rows.push(row);
     results.push({ row: row, exceptions: all, held: isHeld });
     if (isHeld) {
-      held.push({ EMP_ID: id, codes: all.filter(function (e) { return e.severity === 'HOLD'; }).map(function (e) { return e.code; }) });
+      held.push({ EMP_ID: id, EMPLOYEE_NAME: ctx.emp.EMPLOYEE_NAME,
+        codes: all.filter(function (e) { return e.severity === 'HOLD'; }).map(function (e) { return e.code; }) });
     }
     all.forEach(function (e) {
       exceptions.push({ RUN_ID: runId, PERIOD: src.period, POPULATION: pop, EMP_ID: id, SEVERITY: e.severity,
@@ -7240,23 +6788,19 @@ function engine_calcPopulation(src, pop, runId, calcAt) {
   });
   return { rows: rows, exceptions: exceptions, results: results, ctxs: ctxs, held: held };
 }
-
 /** True when a draft / locked row belongs to a held employee (FLAGS contains the token HOLD). */
 function engine_isHeldRow_(row) {
   return String(row && row.FLAGS != null ? row.FLAGS : '').split(';').indexOf('HOLD') >= 0;
 }
-
 /** Rows that flow into NET totals, the approval hash and the lock (held employees excluded). */
 function engine_payableRows_(rows) {
   return (rows || []).filter(function (r) { return !engine_isHeldRow_(r); });
 }
-
 function engine_sum_(rows, col) {
   var t = 0;
   rows.forEach(function (r) { var n = Number(r[col]); if (isFinite(n)) t += n; });
   return roundSheets(t, 2);
 }
-
 /** One PAYROLL_RECON row. prevNet: number or null/undefined when no locked previous period. */
 function engine_recon(period, pop, rows, prevNet, runId) {
   var net = engine_sum_(rows, 'NET_PAY');
@@ -7269,30 +6813,42 @@ function engine_recon(period, pop, rows, prevNet, runId) {
     RUN_ID: runId
   };
 }
-
 function engine_sha256Hex_(s) {
   var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, s, Utilities.Charset.UTF_8);
   return bytes.map(function (b) { var v = (b < 0 ? b + 256 : b).toString(16); return v.length < 2 ? '0' + v : v; }).join('');
 }
-
 function engine_runId_(period, population, date) {
   return 'RUN-' + period + '-' + (population || 'ALL') + '-' + Utilities.formatDate(date || new Date(), HROS_TZ, 'yyyyMMddHHmmss');
 }
-
+/** Map an engine HOLD code onto a PAYROLL_CLARIFICATIONS ISSUE_CODE (unknown -> OTHER_HOLD). */
+function engine_clarificationCode_(code) {
+  var c = String(code == null ? '' : code).trim().toUpperCase();
+  if (c === 'MISSING_SALARY_STRUCTURE') return 'MISSING_SALARY_STRUCTURE';
+  if (c === 'MISSING_RATE_PROFILE') return 'MISSING_RATE_PROFILE';
+  if (c === 'ATTENDANCE_DISPUTE') return 'ATTENDANCE_DISPUTE';
+  if (c === 'ATTENDANCE_NOT_APPROVED') return 'UNAPPROVED_ATTENDANCE';
+  if (c === 'ZERO_SALARY_STRUCTURE' || c === 'ZERO_RATE') return 'UNCONFIRMED_ZERO_PAY';
+  if (c === 'SALARY_NOT_APPROVED') return 'MISSING_SALARY_STRUCTURE';
+  return 'OTHER_HOLD';
+}
+/** Unique key of a clarification row: period | category | EMP_ID | ISSUE_CODE. */
+function engine_clarKey_(month, category, empId, issueCode) {
+  return [normalizePeriod(month), engine_id_(category).toUpperCase(), engine_id_(empId).toUpperCase(),
+    engine_id_(issueCode).toUpperCase()].join('|');
+}
 // ---------------------------------------------------------------- sheet-touching
-
 function engine_readOpt_(name) { return getSheet(name) ? readObjects(name) : []; }
-
 function engine_inPeriod_(rows, col, period) {
   return rows.filter(function (r) { return normalizePeriod(r[col]) === period; });
 }
-
 /** Reads every source tab once. */
 function engine_readSources_(period) {
-  var daily = engine_readOpt_(TABS.ATTENDANCE_DAILY).filter(function (r) {
+  var ctl = getSheet(TABS.PAYROLL_CONTROL) ? readControlMap() : {};
+  // before daily forms went live (DAILY_REMINDER_FROM month) stray daily rows must not drive disputes or missing dates
+  var dailyLive = dailyFormsLive_(period, ctl.DAILY_REMINDER_FROM);
+  var daily = !dailyLive ? [] : engine_readOpt_(TABS.ATTENDANCE_DAILY).filter(function (r) {
     return toIsoDate(r.DATE).slice(0, 7) === period;
   });
-  var ctl = getSheet(TABS.PAYROLL_CONTROL) ? readControlMap() : {};
   var roster = engine_rosterFromMaster(readObjects(TABS.EMPLOYEE_MASTER), period);
   var attendance = engine_inPeriod_(engine_readOpt_(TABS.INPUT_ATTENDANCE), 'PAYROLL_MONTH', period);
   var holidayRows = engine_readOpt_(TABS.HOLIDAY_CALENDAR), leaveRows = engine_readOpt_(TABS.INPUT_LEAVE);
@@ -7326,18 +6882,16 @@ function engine_readSources_(period) {
     otPendingRaw: ctl['OT_PENDING_' + period] === undefined ? '' : ctl['OT_PENDING_' + period],
     leaveRows: leaveRows,
     zeroPayIds: parseIdSet_(ctl.ZERO_PAY_ALLOWED_EMP_IDS),
-    comparisonRows: engine_inPeriod_(engine_readOpt_(TABS.ATTENDANCE_COMPARISON), 'PERIOD', period),
+    comparisonRows: !dailyLive ? [] : engine_inPeriod_(engine_readOpt_(TABS.ATTENDANCE_COMPARISON), 'PERIOD', period),
     leaveSyncError: String(ctl['LEAVE_SYNC_ERROR_' + period] || ''),
     ownerEmail: String(ctl.OWNER_APPROVER_EMAIL || '').trim()
   };
 }
-
 function engine_prevNet_(src, pop) {
   var rows = src.lockedPrevRows.filter(function (r) { return engine_id_(r.POPULATION) === pop; });
   if (!rows.length) return null;
   return engine_sum_(rows, 'NET_PAY');
 }
-
 /**
  * Replaces rows of an engine-owned tab: reads all data rows, keeps those where matchFn(rowObject) is false, writes
  * kept + new back with one setValues, clears only leftover trailing rows of the data region. Header row is written
@@ -7381,7 +6935,89 @@ function engine_replaceRows_(sheetName, wantedHeaders, newObjs, matchFn) {
   if (oldCount > total.length) sheet.getRange(2 + total.length, 1, oldCount - total.length, lc).clearContent();
   return { kept: kept.length, written: fresh.length };
 }
-
+/** EMP_IDs (upper-cased, de-duplicated) whose PAYROLL_CLARIFICATIONS row is READY_TO_RECALC for the period x category. */
+function engine_readClarificationsReady_(period, category) {
+  if (!getSheet(TABS.PAYROLL_CLARIFICATIONS)) return [];
+  var out = [], seen = {};
+  readObjects(TABS.PAYROLL_CLARIFICATIONS).forEach(function (r) {
+    if (normalizePeriod(r.PAYROLL_MONTH) !== period) return;
+    if (engine_id_(r.PAYROLL_CATEGORY).toUpperCase() !== engine_id_(category).toUpperCase()) return;
+    if (engine_id_(r.RESOLUTION_STATUS).toUpperCase() !== 'READY_TO_RECALC') return;
+    var id = engine_id_(r.EMP_ID).toUpperCase();
+    if (id && !seen[id]) { seen[id] = true; out.push(id); }
+  });
+  return out;
+}
+/**
+ * Idempotent write of held employees to PAYROLL_CLARIFICATIONS. An existing (period, category, empId, issueCode) row is
+ * updated (ISSUE_DETAIL + RUN_ID only, preserving HR-edited ASSIGNED_TO and RESOLUTION_STATUS); a new row is inserted
+ * with RESOLUTION_STATUS = 'OPEN'. Returns the number of rows written.
+ */
+function engine_writeClarifications_(period, category, heldArr, runId) {
+  if (!heldArr || !heldArr.length) return 0;
+  var sheet = ensureSheet(TABS.PAYROLL_CLARIFICATIONS);
+  ensureHeaders(sheet, HROS_CLARIFICATIONS_HEADERS);
+  var byKey = {};
+  readObjects(sheet).forEach(function (r) {
+    var key = engine_clarKey_(r.PAYROLL_MONTH, r.PAYROLL_CATEGORY, r.EMP_ID, r.ISSUE_CODE);
+    if (key) byKey[key] = r;
+  });
+  var updates = [], inserts = [], seen = {};
+  heldArr.forEach(function (h) {
+    var id = engine_id_(h.EMP_ID);
+    if (!id) return;
+    var codes = (h.codes || []).map(engine_clarificationCode_);
+    if (!codes.length) codes = ['OTHER_HOLD'];
+    var unique = [];
+    codes.forEach(function (c) { if (unique.indexOf(c) < 0) unique.push(c); });
+    var detail = (h.codes || []).join(', ');
+    unique.forEach(function (issueCode) {
+      var key = engine_clarKey_(period, category, id, issueCode);
+      if (seen[key]) return;
+      seen[key] = true;
+      if (byKey[key]) {
+        updates.push({ row: byKey[key]._row, values: { ISSUE_DETAIL: detail, RUN_ID: runId } });
+      } else {
+        inserts.push({ PAYROLL_MONTH: period, PAYROLL_CATEGORY: category, EMP_ID: id,
+          EMPLOYEE_NAME: h.EMPLOYEE_NAME === undefined ? '' : h.EMPLOYEE_NAME, ISSUE_CODE: issueCode, ISSUE_DETAIL: detail,
+          OWNER_ACTION_REQUIRED: '', ASSIGNED_TO: '', RESOLUTION_STATUS: 'OPEN', RESOLUTION_NOTE: '', RESOLVED_BY: '',
+          RESOLVED_AT: '', RUN_ID: runId });
+      }
+    });
+  });
+  updateRows(sheet, updates, { textHeaders: ['RUN_ID'] });
+  appendObjects(sheet, inserts, { textHeaders: ['RUN_ID'] });
+  return updates.length + inserts.length;
+}
+/** READY_TO_RECALC rows of these EMP_IDs that were cleanly recalculated -> RESOLVED. Returns the number of rows updated. */
+function engine_resolveClarifications_(period, category, empIds, runId) {
+  if (!empIds || !empIds.length || !getSheet(TABS.PAYROLL_CLARIFICATIONS)) return 0;
+  var want = {};
+  empIds.forEach(function (id) { want[engine_id_(id).toUpperCase()] = true; });
+  var ups = [];
+  readObjects(TABS.PAYROLL_CLARIFICATIONS).forEach(function (r) {
+    if (normalizePeriod(r.PAYROLL_MONTH) !== period) return;
+    if (engine_id_(r.PAYROLL_CATEGORY).toUpperCase() !== engine_id_(category).toUpperCase()) return;
+    if (engine_id_(r.RESOLUTION_STATUS).toUpperCase() !== 'READY_TO_RECALC') return;
+    if (!want[engine_id_(r.EMP_ID).toUpperCase()]) return;
+    ups.push({ row: r._row, values: { RESOLUTION_STATUS: 'RESOLVED', RESOLUTION_NOTE: 'Recalculated successfully in run ' + runId,
+      RESOLVED_BY: auditUser_(), RESOLVED_AT: nowIso_() } });
+  });
+  updateRows(TABS.PAYROLL_CLARIFICATIONS, ups);
+  return ups.length;
+}
+/** Of the force-included EMP_IDs, those whose recalculation produced a clean, payable row (not held, numeric NET_PAY). */
+function engine_successfulForce_(calc, forceInclude) {
+  if (!forceInclude || !forceInclude.length) return [];
+  var by = {};
+  (calc.results || []).forEach(function (res) { by[engine_id_((res.row || {}).EMP_ID).toUpperCase()] = res; });
+  return forceInclude.filter(function (id) {
+    var res = by[engine_id_(id).toUpperCase()];
+    if (!res || res.held) return false;
+    var net = res.row ? res.row.NET_PAY : null;
+    return net !== null && net !== undefined && net !== '' && isFinite(Number(net));
+  });
+}
 /**
  * calculateDraft(period, population?) - engine run (DESIGN sections 5-7). Allowed when STATUS is PENDING/DRAFT/blank;
  * HR_APPROVED / ACCOUNTS_APPROVED are reset to DRAFT (with AUDIT entry, approval stamps cleared); LOCKED refused
@@ -7415,18 +7051,18 @@ function calculateDraft(period, population) {
     active.push(pop);
   });
   if (!active.length) throw new Error('All requested populations are LOCKED for ' + period);
-
   var pcSheet = getSheet(TABS.PAYROLL_PERIOD_CATEGORY);
   var pcHeaders = pcSheet ? getHeaders(pcSheet) : [];
   var missingCols = ENGINE_PERIOD_CAT_COLUMNS.concat(['STATUS']).filter(function (c) { return pcHeaders.indexOf(c) < 0; });
   if (missingCols.length) throw new Error('PAYROLL_PERIOD_CATEGORY lacks columns ' + missingCols.join(', ') + ' (run HR OS > Setup)');
-
   var now = new Date();
   var runId = engine_runId_(period, population, now);
   var calcAt = nowIso_();
   var allRows = [], allEx = [], recon = [], summaries = [], calcByPop = {}, byPop = {};
   active.forEach(function (pop) {
-    var c = engine_calcPopulation(src, pop, runId, calcAt);
+    // READY_TO_RECALC clarification rows bypass the HOLD gates for this run (non-blocking held flow)
+    var ready = engine_readClarificationsReady_(period, pop);
+    var c = engine_calcPopulation(src, pop, runId, calcAt, ready);
     byPop[pop] = c;
     calcByPop[pop] = c.results;
     allRows = allRows.concat(c.rows);
@@ -7436,8 +7072,10 @@ function calculateDraft(period, population) {
         CODE: 'LEAVE_SOURCE_UNREACHABLE', MESSAGE: src.leaveSyncError });
     }
     recon.push(engine_recon(period, pop, engine_payableRows_(c.rows), engine_prevNet_(src, pop), runId));
+    // held employees -> PAYROLL_CLARIFICATIONS; READY_TO_RECALC employees that recalculated cleanly -> RESOLVED
+    engine_writeClarifications_(period, pop, c.held, runId);
+    engine_resolveClarifications_(period, pop, engine_successfulForce_(c, ready), runId);
   });
-
   var inActive = function (o) { return normalizePeriod(o.PERIOD) === period && active.indexOf(engine_id_(o.POPULATION)) >= 0; };
   // supplementary (top-up) rows share PAYROLL_DRAFT: a normal run never removes them
   var inActiveNormal = function (o) { return inActive(o) && engine_runType_(o.RUN_ID) === 'NORMAL'; };
@@ -7458,7 +7096,6 @@ function calculateDraft(period, population) {
   };
   engine_replaceRows_(TABS.PAYROLL_EXCEPTIONS, ENGINE_EXCEPTION_COLUMNS, allEx, inActiveEx);
   engine_replaceRows_(TABS.PAYROLL_RECON, ENGINE_RECON_COLUMNS, recon, inActive);
-
   active.forEach(function (pop) {
     var c = byPop[pop];
     var hash = hashRows(engine_payableRows_(c.rows), OUTPUT_COLUMNS, engine_sha256Hex_);
@@ -7486,7 +7123,6 @@ function calculateDraft(period, population) {
     audit('CALC_DRAFT', period, pop, { runId: runId, headcount: s.headcount, payable: s.payable, held: s.held,
       blockers: blockers, holds: holds, warns: warns, hash: hash });
   });
-
   var readiness = checkReadiness(period, population, { sources: src, calcResultsByPop: calcByPop });
   var result = { period: period, runId: runId, populations: summaries, skippedLocked: skippedLocked, leaveSync: leaveSync,
     unknownCategory: population ? [] : unknownCat.map(function (u) { return u.EMP_ID; }),
@@ -7495,7 +7131,6 @@ function calculateDraft(period, population) {
   try { stageNotifySafe_('CALC', { period: period, populations: summaries }); } catch (eNotify) { /* never fails the calculation */ }
   return result;
 }
-
 // ===== 33_Comparison.gs =====
 /**
  * 33_Comparison.gs - daily forms vs monthly register (October onward, only when daily data exists for the period)
@@ -7514,12 +7149,9 @@ var ATT_COMPARISON_COLUMNS = ['PERIOD', 'EMP_ID', 'NAME', 'POPULATION', 'DAILY_P
   'HR_DECIDED_DAYS', 'HR_REASON', 'HR_BY', 'HR_AT', 'OWNER_DECISION', 'OWNER_BY', 'OWNER_AT', 'HR_STAMPED_DAYS'];
 var ATT_COMPARISON_KEEP = ['HR_DECIDED_DAYS', 'HR_REASON', 'HR_BY', 'HR_AT', 'OWNER_DECISION', 'OWNER_BY', 'OWNER_AT', 'HR_STAMPED_DAYS'];
 var ATT_COMPARISON_TOLERANCE = 0.01;
-
 // ================================================================ pure
-
 function cmp_str_(v) { return v == null ? '' : String(v).trim(); }
 function cmp_r2_(x) { return Math.round(x * 100) / 100; }
-
 /** The register's physical days of an INPUT_ATTENDANCE row: the pre-override snapshot when present, else the column. */
 function comparisonRegisterPhysical_(attRow) {
   var v = NaN;
@@ -7530,7 +7162,6 @@ function comparisonRegisterPhysical_(attRow) {
   if (isNaN(v)) v = attNum_(attRow.PHYSICAL_PRESENT_DAYS);
   return v;
 }
-
 /**
  * Pure. One comparison row per roster employee whose INPUT_ATTENDANCE row comes from the register.
  * @param {Array} roster [{EMP_ID, PAYROLL_CATEGORY, DOJ?, NAME | EMPLOYEE_NAME}]
@@ -7567,7 +7198,6 @@ function attendanceComparisonRows(period, roster, attendanceRows, dailyRows, sto
   });
   return out;
 }
-
 /** True when HR's decision on a comparison row is complete and stamped for exactly the days now in HR_DECIDED_DAYS. */
 function disputeHrStamped_(row, dim) {
   var days = row.HR_DECIDED_DAYS === '' || row.HR_DECIDED_DAYS == null ? NaN : Number(row.HR_DECIDED_DAYS);
@@ -7576,7 +7206,6 @@ function disputeHrStamped_(row, dim) {
   var st = row.HR_STAMPED_DAYS === '' || row.HR_STAMPED_DAYS == null ? NaN : Number(row.HR_STAMPED_DAYS);
   return !isNaN(st) && Math.abs(st - days) < 1e-9;
 }
-
 /**
  * Pure. Open disputes among live comparison rows: [{EMP_ID, stage, message}]. A DISPUTE is resolved only when HR's stamped
  * decision exists, the owner APPROVED it (OWNER_BY = the configured owner) and the decided days are really in the
@@ -7604,7 +7233,6 @@ function attendanceDisputeStages(liveRows, attendanceByEmp, ownerEmail, period) 
   });
   return out;
 }
-
 /**
  * Engine hook (cross-file, called through engine_callOpt_): live disputes of one population.
  * src = engine sources; roster = engine roster of the population; attendanceByEmp = {EMP_ID: INPUT_ATTENDANCE row}.
@@ -7614,7 +7242,6 @@ function attendanceDisputesLive(src, pop, roster, attendanceByEmp) {
     src.dailyRows || [], src.comparisonRows || []);
   return attendanceDisputeStages(rows, attendanceByEmp, src.ownerEmail, src.period);
 }
-
 /**
  * Pure. What HR's submit does with each DISPUTE row: stamp (complete + changed), unchanged (already stamped for these
  * days), awaiting (nothing entered yet), invalid (partial / out of range). A changed decision also resets an earlier
@@ -7636,27 +7263,25 @@ function disputeHrPlan(storedRows, period) {
   });
   return plan;
 }
-
 // ================================================================ sheet-touching
-
 function cmp_dailyRows_(period) {
   return (getSheet(TABS.ATTENDANCE_DAILY) ? readObjects(TABS.ATTENDANCE_DAILY) : []).filter(function (r) {
     return toIsoDate(r.DATE).slice(0, 7) === period;
   });
 }
-
 function cmp_storedRows_(period) {
+  if (!dailyFormsLiveForPeriod_(period)) return [];
   return (getSheet(TABS.ATTENDANCE_COMPARISON) ? readObjects(TABS.ATTENDANCE_COMPARISON) : []).filter(function (r) {
     return normalizePeriod(r.PERIOD) === period;
   });
 }
-
 /**
  * Builds / refreshes ATTENDANCE_COMPARISON for the period (only when ATTENDANCE_DAILY has rows for it). HR / owner
  * columns of existing EMP_IDs are kept; LOCKED populations are never touched.
  */
 function buildAttendanceComparison(period) {
   guardPeriod_(period);
+  if (!dailyFormsLiveForPeriod_(period)) throw new Error(dailyFormsNotLiveMessage_(period));
   var daily = cmp_dailyRows_(period);
   if (!daily.length) throw new Error('No ATTENDANCE_DAILY rows for ' + period + ' - the daily-vs-register comparison only applies when daily data exists');
   var pp = periodPopulationsOpen_(period);
@@ -7674,7 +7299,6 @@ function buildAttendanceComparison(period) {
   audit('ATT_COMPARISON', period, '', res);
   return res;
 }
-
 /**
  * HR submits the dispute decisions typed in ATTENDANCE_COMPARISON (HR_DECIDED_DAYS + HR_REASON): stamps HR_BY / HR_AT.
  * Runner must be HR_APPROVER_EMAIL.
@@ -7706,7 +7330,6 @@ function submitDisputeDecisions(period) {
     ownerDecisionsReset: res.ownerDecisionsReset });
   return res;
 }
-
 /**
  * Owner decision on the HR-stamped disputes. Runner must be OWNER_APPROVER_EMAIL.
  * APPROVED: the decided days replace PRESENT_DAYS / PHYSICAL_PRESENT_DAYS of that employee's PENDING register row in
@@ -7769,23 +7392,17 @@ function ownerDecideDisputes(period, decision, empIds) {
     skipped: res.skipped.map(function (s) { return s.EMP_ID + ':' + s.reason; }) });
   return res;
 }
-
 function ownerApproveDisputes(period) { return ownerDecideDisputes(period, 'APPROVED'); }
-
 // ===== 40_Approval.gs =====
 /**
  * 40_Approval.gs - HR / Accounts approvals and owner reopen (DESIGN section 7).
  * Pure: approvalDecision, reopenDecision. Sheet-touching: hrApprove, accountsApprove, reopenPeriod, approval_* helpers.
  */
-
 // ---------------------------------------------------------------- pure
-
 function approval_email_(v) { return String(v == null ? '' : v).trim().toLowerCase(); }
-
 function approval_blockedCount_(rows) {
   return (rows || []).filter(function (r) { return String(r && r.STATUS).trim().toUpperCase() === 'BLOCKED'; }).length;
 }
-
 /**
  * approvalDecision({action:'HR'|'ACCOUNTS', status, userEmail, approverEmail, readinessRows, storedHash, currentHash})
  * -> {ok, newStatus, reason}. Hash mismatch -> newStatus DRAFT, reason INPUTS_OR_DRAFT_CHANGED (caller writes reset+audit).
@@ -7811,7 +7428,22 @@ function approvalDecision(a) {
   if (blocked > 0) return { ok: false, newStatus: status, reason: 'READINESS_BLOCKED(' + blocked + ')' };
   return { ok: true, newStatus: isHr ? PERIOD_STATUS.HR_APPROVED : PERIOD_STATUS.ACCOUNTS_APPROVED, reason: 'OK' };
 }
-
+/**
+ * singleStepDecision_({caller, currentStatus, readinessBlocked, hashMatch}) -> {ok, newStatus, reason}.
+ * Owner-only single-step approval: a DRAFT period x category advances straight to ACCOUNTS_APPROVED (the caller writes
+ * the HR and Accounts stamps together). Held clarification items never block; only a clean headcount of zero
+ * (readinessBlocked) or a hash mismatch refuses.
+ */
+function singleStepDecision_(a) {
+  a = a || {};
+  var caller = String(a.caller == null ? '' : a.caller).trim().toUpperCase();
+  var status = String(a.currentStatus == null ? '' : a.currentStatus).trim().toUpperCase();
+  if (caller !== 'OWNER') return { ok: false, newStatus: status, reason: 'USER_NOT_OWNER' };
+  if (status !== PERIOD_STATUS.DRAFT) return { ok: false, newStatus: status, reason: 'STATUS_NOT_DRAFT' };
+  if (a.hashMatch !== true) return { ok: false, newStatus: PERIOD_STATUS.DRAFT, reason: 'INPUTS_OR_DRAFT_CHANGED' };
+  if (a.readinessBlocked) return { ok: false, newStatus: status, reason: 'CLEAN_HEADCOUNT_ZERO' };
+  return { ok: true, newStatus: PERIOD_STATUS.ACCOUNTS_APPROVED, reason: 'OK' };
+}
 /** Reopen rule: owner only; from HR_APPROVED or ACCOUNTS_APPROVED to DRAFT; never from LOCKED. */
 function reopenDecision(status, userEmail, ownerEmail) {
   var st = String(status == null ? '' : status).trim().toUpperCase();
@@ -7824,33 +7456,29 @@ function reopenDecision(status, userEmail, ownerEmail) {
   }
   return { ok: true, newStatus: PERIOD_STATUS.DRAFT, reason: 'OK' };
 }
-
 // ---------------------------------------------------------------- sheet-touching helpers
-
 function approval_userEmail_() {
   var u = '';
   try { u = Session.getActiveUser().getEmail(); } catch (e) { u = ''; }
   if (!u) { try { u = Session.getEffectiveUser().getEmail(); } catch (e2) { u = ''; } }
   return String(u || '').trim();
 }
-
 function approval_ownerEmail_() {
   try {
     var o = SpreadsheetApp.getActive().getOwner();
     return o ? String(o.getEmail() || '').trim() : '';
   } catch (e) { return ''; }
 }
-
 /**
  * Re-runs the calc in memory (no writes) from freshly read sources and hashes it exactly as calculateDraft does.
  * Returns {hash, src, calc}.
  */
 function approval_recomputeHash_(period, population, src) {
   src = src || engine_readSources_(period);
-  var calc = engine_calcPopulation(src, population, '', nowIso_());
+  var ready = engine_readClarificationsReady_(period, population);
+  var calc = engine_calcPopulation(src, population, '', nowIso_(), ready);
   return { hash: hashRows(engine_payableRows_(calc.rows), OUTPUT_COLUMNS, engine_sha256Hex_), src: src, calc: calc };
 }
-
 function approval_pcRow_(period, population) {
   var rows = readObjects(TABS.PAYROLL_PERIOD_CATEGORY);
   for (var i = 0; i < rows.length; i++) {
@@ -7858,7 +7486,6 @@ function approval_pcRow_(period, population) {
   }
   throw new Error('No PAYROLL_PERIOD_CATEGORY row for ' + period + ' x ' + population);
 }
-
 /** Update the PAYROLL_PERIOD_CATEGORY row. Only the new HR_/ACCOUNTS_ columns are ever stamped: the legacy
  * APPROVED_BY / APPROVED_AT columns (working-days approval) are never overwritten. */
 function approval_writePc_(pcRow, values) {
@@ -7869,12 +7496,10 @@ function approval_writePc_(pcRow, values) {
   });
   updateRows(TABS.PAYROLL_PERIOD_CATEGORY, [{ row: pcRow._row, values: v }]);
 }
-
 function approval_resetValues_() {
   return { STATUS: PERIOD_STATUS.DRAFT, HR_APPROVED_BY: '', HR_APPROVED_AT: '', ACCOUNTS_APPROVED_BY: '',
     ACCOUNTS_APPROVED_AT: '' };
 }
-
 function approval_run_(action, period, population) {
   guardPeriod_(period);
   if (!isKnownPopulation(population)) throw new Error('Unknown population "' + population + '"');
@@ -7884,14 +7509,12 @@ function approval_run_(action, period, population) {
   var pc = approval_pcRow_(period, population);
   var status = String(pc.STATUS || '').trim().toUpperCase();
   var approver = getControl(isHr ? 'HR_APPROVER_EMAIL' : 'ACCOUNTS_APPROVER_EMAIL', '');
-
   // Fresh sources shared by the readiness re-run and the hash recompute.
   var re = approval_recomputeHash_(period, population);
   var readiness = checkReadiness(period, population, { sources: re.src, calcResultsByPop: (function () {
     var m = {}; m[population] = re.calc.results; return m; })() });
   var d = approvalDecision({ action: action, status: status, userEmail: user, approverEmail: approver,
     readinessRows: readiness.rows, storedHash: pc.DRAFT_HASH, currentHash: re.hash });
-
   if (d.ok) {
     var vals = { STATUS: d.newStatus };
     vals[isHr ? 'HR_APPROVED_BY' : 'ACCOUNTS_APPROVED_BY'] = user;
@@ -7915,11 +7538,8 @@ function approval_run_(action, period, population) {
   audit(auditName, period, population, { result: 'REFUSED', reason: d.reason, user: user, status: status });
   return { ok: false, status: status, reason: d.reason };
 }
-
 function hrApprove(period, population) { return approval_run_('HR', period, population); }
-
 function accountsApprove(period, population) { return approval_run_('ACCOUNTS', period, population); }
-
 /** Owner only. HR_APPROVED / ACCOUNTS_APPROVED -> DRAFT, approval stamps cleared. Never from LOCKED. */
 function reopenPeriod(period, population) {
   guardPeriod_(period);
@@ -7936,9 +7556,52 @@ function reopenPeriod(period, population) {
   audit('REOPEN', period, population, { result: 'REOPENED', from: status, to: PERIOD_STATUS.DRAFT, user: user });
   return { ok: true, status: PERIOD_STATUS.DRAFT, reason: d.reason };
 }
-
+/**
+ * Owner single-step approval (HR + Accounts in one action) with an optional immediate lock.
+ * - Validates readiness: held clarification items never block; only a clean headcount of zero refuses.
+ * - Stamps HR_APPROVED_* and ACCOUNTS_APPROVED_* together and moves DRAFT -> ACCOUNTS_APPROVED.
+ * - lockAfter === true: immediately invokes lockPeriod(month, category) after approving.
+ * - Logs SINGLE_STEP_APPROVE to AUDIT_LOG.
+ */
+function approvePayrollSingleStep(month, category, lockAfter) {
+  guardPeriod_(month);
+  if (!isKnownPopulation(category)) throw new Error('Unknown population "' + category + '"');
+  var user = approval_userEmail_();
+  var ownerEmail = approval_ownerEmail_();
+  var pc = approval_pcRow_(month, category);
+  var status = String(pc.STATUS || '').trim().toUpperCase();
+  var re = approval_recomputeHash_(month, category);
+  var held = re.calc.held.map(function (h) { return h.EMP_ID; });
+  var payable = engine_payableRows_(re.calc.rows);
+  // held clarification items never block; only a clean headcount of zero blocks
+  var readinessBlocked = payable.length === 0;
+  var storedHash = String(pc.DRAFT_HASH == null ? '' : pc.DRAFT_HASH).trim();
+  var hashMatch = !!storedHash && String(re.hash) === storedHash;
+  var isOwner = !!approval_email_(user) && approval_email_(user) === approval_email_(ownerEmail);
+  var d = singleStepDecision_({ caller: isOwner ? 'OWNER' : '', currentStatus: status,
+    readinessBlocked: readinessBlocked, hashMatch: hashMatch });
+  if (!d.ok) {
+    audit('SINGLE_STEP_APPROVE', month, category, { result: 'REFUSED', reason: d.reason, user: user, status: status,
+      held: held, cleanHeadcount: payable.length });
+    return { ok: false, status: status, reason: d.reason, held: held, cleanHeadcount: payable.length };
+  }
+  var now = nowIso_();
+  approval_writePc_(pc, { STATUS: d.newStatus, HR_APPROVED_BY: user, HR_APPROVED_AT: now,
+    ACCOUNTS_APPROVED_BY: user, ACCOUNTS_APPROVED_AT: now,
+    NOTE: 'Single-step approval by ' + user + ' on ' + now + '. ' + held.length + ' held in clarification.' });
+  audit('SINGLE_STEP_APPROVE', month, category, { result: 'APPROVED', user: user, status: d.newStatus, hash: re.hash,
+    held: held, cleanHeadcount: payable.length });
+  // alert Accounts / owner (61_Notify.gs); never allowed to fail or undo the approval
+  try { stageNotifySafe_('ACCOUNTS_APPROVED', { period: month, population: category, calc: re.calc }); } catch (eNotify) { /* ignore */ }
+  var lockResult = null;
+  if (lockAfter === true) {
+    lockResult = lockPeriod(month, category);
+  }
+  var finalStatus = (lockResult && lockResult.ok) ? lockResult.status : d.newStatus;
+  return { ok: true, status: finalStatus, reason: d.reason, held: held,
+    cleanHeadcount: payable.length, lockResult: lockResult };
+}
 // ================================================================ approval gates for master data (R11 / R27 / PROCESS_FLOW 1.0)
-
 /**
  * Pure. Which effective pay-structure rows of a population still need the HR stamp for the period.
  * roster = engine roster entries ({EMP_ID, PAYROLL_CATEGORY}); rows = row objects ({_row, ...}); rateBased = the category
@@ -7967,7 +7630,6 @@ function salaryApprovalPlan(salaryRows, roster, period, population, rateBased) {
   });
   return plan;
 }
-
 /** Pure. STATUTORY_CONFIG rows applying to the period that still need Accounts' APPROVED_BY stamp. */
 function statutoryApprovalPlan(configRows, period) {
   var best = calc_statutoryWinners_(configRows, period);
@@ -7978,13 +7640,11 @@ function statutoryApprovalPlan(configRows, period) {
   });
   return plan;
 }
-
 function approval_requireStampColumns_(tab, cols) {
   var headers = getHeaders(resolveSheet_(tab));
   var missing = cols.filter(function (c) { return headers.indexOf(c) < 0; });
   if (missing.length) throw new Error(tab + ' lacks column(s) ' + missing.join(', ') + ' (run HR OS > Setup)');
 }
-
 /** Tab that holds the pay structure of an active category (RATE_SOURCE) and whether it is the rate-profile kind. */
 function approval_payTab_(population) {
   var e = categoryEntry(population);
@@ -7992,7 +7652,6 @@ function approval_payTab_(population) {
   return e.rateSource === 'RATE_PROFILE' ? { tab: TABS.PAYROLL_RATE_PROFILE, rateBased: true }
     : { tab: TABS.SALARY_STRUCTURE, rateBased: false };
 }
-
 /** Read-only counts and the list of pending rows (empId, effective from) for the HR confirmation dialog. */
 function planSalaryStructureApproval(period, population) {
   guardPeriod_(period);
@@ -8002,7 +7661,6 @@ function planSalaryStructureApproval(period, population) {
   plan.tab = pt.tab;
   return plan;
 }
-
 /**
  * HR approves the pending pay-structure rows effective for the period of one category (active employees only): the
  * SALARY_STRUCTURE row (HR_APPROVED_BY / HR_APPROVED_AT) or the PAYROLL_RATE_PROFILE row (VERSION_STATE APPROVED +
@@ -8036,7 +7694,6 @@ function approveSalaryStructure(period, population) {
     empIds: plan.toStamp.map(function (t) { return t.empId; }) });
   return res;
 }
-
 /** EMPLOYEE_MASTER.VALIDATION_STATE PENDING_HR_APPROVAL -> HR_APPROVED (+ HR_SIGNOFF_BY / _AT when the columns exist). */
 function approval_signOffMaster_(empIds, user, now) {
   if (!empIds.length || !getSheet(TABS.EMPLOYEE_MASTER)) return;
@@ -8054,13 +7711,11 @@ function approval_signOffMaster_(empIds, user, now) {
   });
   updateRows(TABS.EMPLOYEE_MASTER, ups);
 }
-
 /** Read-only counts for the Accounts confirmation dialog. */
 function planStatutoryApproval(period) {
   guardPeriod_(period);
   return statutoryApprovalPlan(readObjects(TABS.STATUTORY_CONFIG), period);
 }
-
 /**
  * Accounts approves the STATUTORY_CONFIG rows that apply to the period. Runner must be ACCOUNTS_APPROVER_EMAIL.
  * Stamps APPROVED_BY / APPROVED_AT on rows that are still blank; audited. No statutory value is used before this.
@@ -8084,9 +7739,7 @@ function approveStatutoryConfig(period) {
     alreadyApproved: res.alreadyApproved, keys: plan.toStamp.map(function (t) { return t.key; }) });
   return res;
 }
-
 // ================================================================ category config sign-off (owner)
-
 /** Pure. Rows of PAYROLL_CATEGORY_CONFIG that still need the owner's stamp, and configuration problems that refuse it. */
 function categoryApprovalPlan(configRows) {
   var plan = { rows: 0, alreadyApproved: 0, toStamp: [], problems: [] };
@@ -8102,12 +7755,10 @@ function categoryApprovalPlan(configRows) {
   });
   return plan;
 }
-
 /** Read-only counts for the owner's confirmation dialog. */
 function planCategoryApproval() {
   return categoryApprovalPlan(getSheet(TABS.PAYROLL_CATEGORY_CONFIG) ? readObjects(TABS.PAYROLL_CATEGORY_CONFIG) : []);
 }
-
 /**
  * The owner signs off PAYROLL_CATEGORY_CONFIG: stamps APPROVED_BY / APPROVED_AT on the rows still blank. Runner must be
  * OWNER_APPROVER_EMAIL. Refused while a row is misconfigured (unknown CALC_METHOD / SITE / RATE_SOURCE, PAYSLIP=Y without a
@@ -8137,19 +7788,15 @@ function approveCategoryConfig() {
     categories: plan.toStamp.map(function (t) { return t.code; }) });
   return res;
 }
-
 // ===== 41_Lock.gs =====
 /**
  * 41_Lock.gs - period x population lock (DESIGN section 7). Copies the draft rows into append-only PAYROLL_LOCKED.
  * Pure: lockIdFor, buildLockRows, lockDecision. Sheet-touching: lockPeriod.
  */
-
 // ---------------------------------------------------------------- pure
-
 function lockIdFor(period, population, date) {
   return 'LOCK-' + period + '-' + population + '-' + Utilities.formatDate(date || new Date(), HROS_TZ, 'yyyyMMddHHmm');
 }
-
 /**
  * Draft rows of period x population -> PAYROLL_LOCKED objects (LOCK_ID first, then OUTPUT_COLUMNS). Held employees
  * (FLAGS contains HOLD) are never locked here; a later supplementary run may lock them under a second LOCK_ID.
@@ -8163,7 +7810,6 @@ function buildLockRows(draftRows, lockId, period, population) {
     return o;
   });
 }
-
 /**
  * lockDecision({status, userEmail, accountsEmail, ownerEmail, storedHash, currentHash, draftSheetHash, draftRowCount
  * (payable = non-held rows), alreadyLockedEmpIds}) -> {ok, newStatus, reason}. A hash mismatch gives newStatus DRAFT
@@ -8187,9 +7833,7 @@ function lockDecision(a) {
   if (!(a.draftRowCount > 0)) return { ok: false, newStatus: status, reason: 'NO_PAYABLE_ROWS' };
   return { ok: true, newStatus: PERIOD_STATUS.LOCKED, reason: 'OK' };
 }
-
 // ---------------------------------------------------------------- sheet-touching
-
 function lockPeriod(period, population) {
   guardPeriod_(period);
   if (!isKnownPopulation(population)) throw new Error('Unknown population "' + population + '"');
@@ -8239,7 +7883,6 @@ function lockPeriod(period, population) {
   try { stageNotifySafe_('LOCKED', { period: period, population: population, rows: rows, held: held }); } catch (eNotify) { /* ignore */ }
   return { ok: true, status: PERIOD_STATUS.LOCKED, reason: 'OK', lockId: lockId, rows: rows.length, held: held };
 }
-
 // ===== 42_Supplementary.gs =====
 /**
  * 42_Supplementary.gs - supplementary (top-up) run for employees that were HELD in a locked run.
@@ -8254,15 +7897,11 @@ function lockPeriod(period, population) {
  * LOCK_ID (generatePayslips(period, population, lockId)).
  */
 var SUPP_OPEN_STATUSES = ['DRAFT', 'HR_APPROVED', 'ACCOUNTS_APPROVED'];
-
 // ---------------------------------------------------------------- pure
-
 function supp_id_(v) { return String(v == null ? '' : v).trim(); }
-
 function suppIdFor(period, population, date) {
   return ENGINE_SUPP_PREFIX + period + '-' + population + '-' + Utilities.formatDate(date || new Date(), HROS_TZ, 'yyyyMMddHHmmss');
 }
-
 /** LOCK_ID of a supplementary lock: the normal pattern plus -SUPP (-SUPP2 ... when the id is taken). */
 function suppLockIdFor(period, population, date, takenIds) {
   var base = lockIdFor(period, population, date) + '-SUPP', id = base, n = 1;
@@ -8271,7 +7910,6 @@ function suppLockIdFor(period, population, date, takenIds) {
   while (taken[id]) { n++; id = base + n; }
   return id;
 }
-
 /**
  * Employees that were held in the locked run and are not locked yet: draftRows = PAYROLL_DRAFT rows, lockedRows =
  * PAYROLL_LOCKED rows (any period / population; filtered here). Supplementary draft rows are ignored.
@@ -8291,7 +7929,6 @@ function suppCandidates(draftRows, lockedRows, period, population) {
   });
   return out.sort();
 }
-
 /**
  * Splits the candidates by the fresh calculation: released = still on the roster, no HOLD and no blocker (a numeric
  * NET_PAY); stillHeld = with their HOLD codes. results = engine_calcPopulation(...).results.
@@ -8311,20 +7948,16 @@ function suppPartition(candidates, results) {
   });
   return { released: released, stillHeld: stillHeld };
 }
-
 /** The payable rows of a calculation for the given EMP_IDs (the rows the supplementary hash and lock are made of). */
 function suppRowsFor(calcRows, empIds) {
   var want = {};
   (empIds || []).forEach(function (id) { want[supp_id_(id)] = true; });
   return engine_payableRows_(calcRows).filter(function (r) { return want[supp_id_(r.EMP_ID)]; });
 }
-
 function suppEmpList_(text) {
   return String(text == null ? '' : text).split(',').map(supp_id_).filter(function (x) { return x; });
 }
-
 // ---------------------------------------------------------------- sheet-touching
-
 function supp_requireSheet_() {
   var sheet = getSheet(TABS.PAYROLL_SUPPLEMENTARY);
   if (!sheet) throw new Error('Tab PAYROLL_SUPPLEMENTARY is missing (run HR OS > Setup > Run setup)');
@@ -8333,7 +7966,6 @@ function supp_requireSheet_() {
   if (missing.length) throw new Error('PAYROLL_SUPPLEMENTARY lacks column(s) ' + missing.join(', ') + ' (run HR OS > Setup)');
   return sheet;
 }
-
 /** The non-locked, non-superseded supplementary set of a period x population (the latest one), or null. */
 function supp_openSet_(period, population) {
   var rows = readObjects(TABS.PAYROLL_SUPPLEMENTARY).filter(function (r) {
@@ -8342,15 +7974,12 @@ function supp_openSet_(period, population) {
   });
   return rows.length ? rows[rows.length - 1] : null;
 }
-
 function supp_draftRowsOf_(suppId) {
   return readObjects(TABS.PAYROLL_DRAFT).filter(function (r) { return supp_id_(r.RUN_ID) === suppId; });
 }
-
 function supp_resetValues_() {
   return { STATUS: 'DRAFT', HR_APPROVED_BY: '', HR_APPROVED_AT: '', ACCOUNTS_APPROVED_BY: '', ACCOUNTS_APPROVED_AT: '' };
 }
-
 /**
  * Menu "Payroll > Run top-up for released employees": recalculates a LOCKED period x population and writes the released
  * held employees as a SUPPLEMENTARY draft set (status DRAFT, needs HR then Accounts approval and its own lock). A set
@@ -8404,7 +8033,6 @@ function supplementaryRun(period, population) {
   return { ok: true, suppId: suppId, empIds: part.released, stillHeld: part.stillHeld, rows: rows.length, hash: hash,
     superseded: superseded, totalNet: engine_sum_(rows, 'NET_PAY') };
 }
-
 /** Recomputes (no writes) the payable rows of the set's EMP_IDs from fresh sources and their hash. */
 function supp_recompute_(period, population, empIds) {
   var src = engine_readSources_(period);
@@ -8412,7 +8040,6 @@ function supp_recompute_(period, population, empIds) {
   var rows = suppRowsFor(calc.rows, empIds);
   return { hash: hashRows(rows, OUTPUT_COLUMNS, engine_sha256Hex_), rows: rows, held: calc.held };
 }
-
 function supp_alreadyLocked_(period, population, empIds) {
   if (!getSheet(TABS.PAYROLL_LOCKED)) return [];
   var locked = {};
@@ -8421,7 +8048,6 @@ function supp_alreadyLocked_(period, population, empIds) {
   });
   return empIds.filter(function (id) { return locked[id]; });
 }
-
 function supp_approve_(action, period, population) {
   guardPeriod_(period);
   if (!isKnownPopulation(population)) throw new Error('Unknown population "' + population + '"');
@@ -8461,10 +8087,8 @@ function supp_approve_(action, period, population) {
   audit(auditName, period, population, { result: 'REFUSED', reason: d.reason, user: user, status: status });
   return { ok: false, status: status, reason: d.reason };
 }
-
 function supplementaryHrApprove(period, population) { return supp_approve_('HR', period, population); }
 function supplementaryAccountsApprove(period, population) { return supp_approve_('ACCOUNTS', period, population); }
-
 /**
  * Locks the ACCOUNTS_APPROVED supplementary set under a new LOCK_ID (Accounts approver or owner). The rows go to
  * PAYROLL_LOCKED; an EMP_ID that is already locked for the period x population refuses the lock (EMP_ALREADY_LOCKED).
@@ -8507,11 +8131,10 @@ function supplementaryLock(period, population) {
   return { ok: true, status: 'LOCKED', lockId: lockId, suppId: supp_id_(supp.SUPP_ID), rows: rows.length, empIds: ids,
     note: 'Generate payslips for this LOCK_ID: HR OS > Payslips > Generate payslips (enter the LOCK_ID)' };
 }
-
 // ===== 50_Payslips.gs =====
 /**
- * 50_Payslips.gs - Stage 8: payslip PDFs from PAYROLL_LOCKED (STAFF, PERMANENT_WORKER only).
- * Template placeholder syntax (read from the two template Docs): {{TOKEN}}, e.g. {{PAYROLL_PERIOD}}.
+ * 50_Payslips.gs - Stage 8: payslip PDFs from PAYROLL_LOCKED (STAFF, PERMANENT_WORKER, and CONSULTANT / PUNE_STAFF once configured with PAYSLIP=Y).
+ * Template placeholder syntax (read from the template Docs): {{TOKEN}}, e.g. {{PAYROLL_PERIOD}}.
  * Pure parts (token maps, formatting, replacements, templateTokenCheck) never touch Drive/Sheets.
  * PDFs are created in the owner-only payslip folder; sharing is never changed here.
  * Identity tokens (UAN, ESI_NO, PAN, bank) come from the hidden EMPLOYEE_STATUTORY_IDS tab at generation time only.
@@ -8521,9 +8144,7 @@ var PAYSLIP_JOB_PROP = 'PAYSLIP_JOB';
 /** Built-in default; the payslip populations are the ACTIVE categories with PAYSLIP = Y (payslipPopulations()). */
 var PAYSLIP_POPULATIONS = ['STAFF', 'PERMANENT_WORKER'];
 var PAYSLIP_CONTINUE_FN = 'continuePayslips_';
-
 // ---------------------------------------------------------------- pure formatting
-
 /** 1234567.5 -> '12,34,567.50' (Indian grouping, always 2 decimals, half away from zero). Blank -> '0.00'. Non-numeric throws. */
 function payslipMoney(v) {
   if (v === '' || v == null) return '0.00';
@@ -8537,13 +8158,11 @@ function payslipMoney(v) {
   }
   return (n < 0 && cents !== 0 ? '-' : '') + s + '.' + pad2_(p);
 }
-
 /** Earning / deduction LINE: payslipMoney, but BLANK when the value is zero (or blank). Totals use payslipMoney (always shown). */
 function payslipMoneyLine(v) {
   var t = payslipMoney(v);
   return t === '0.00' ? '' : t;
 }
-
 /** Days / hours: always 1 decimal ('31.0', '0.5', '-12.0'). Blank -> '0.0'. */
 function payslipDays(v) {
   if (v === '' || v == null) return '0.0';
@@ -8552,7 +8171,6 @@ function payslipDays(v) {
   var r = Math.round(Math.abs(n) * 10) / 10;
   return (n < 0 && r !== 0 ? '-' : '') + r.toFixed(1);
 }
-
 /**
  * DOJ -> 'DD-MMM-YYYY' (05-Jun-2005). Date and ISO exact; numeric text is read DAY-FIRST (dd/mm/yyyy); d-Mon-yy and
  * d-Mon-yyyy accepted. Unparseable -> '' (never garbage).
@@ -8564,14 +8182,11 @@ function payslipDoj(v) {
   var mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+m[2] - 1];
   return m[3] + '-' + mon + '-' + m[1];
 }
-
 /** '2026-09' -> 'September 2026'. */
 function payslipPeriodLabel(period) {
   return monthName(period) + ' ' + parsePeriod(period).year;
 }
-
 // ---------------------------------------------------------------- token maps
-
 /** Always-shown money (totals, gross, net). */
 function pslM_(col) { return function (row) { return payslipMoney(row[col]); }; }
 /** Earning / deduction line: blank when zero. */
@@ -8593,7 +8208,6 @@ function pslEmp_(empCol, rowCol) {
     return v == null ? '' : String(v);
   };
 }
-
 /**
  * Leave balances (EL_AVAILABLE / CL_AVAILABLE / SL_AVAILABLE): read at generation time, read-only, from the yearly balance
  * tabs of the leave spreadsheet (21_Leave.gs leave_readBalances_). Blank when the balance cannot be identified confidently.
@@ -8605,7 +8219,6 @@ function pslBal_(type) {
     return v === undefined || v === null || v === '' || !isFinite(Number(v)) ? '' : payslipDays(v);
   };
 }
-
 /**
  * Sensitive identity tokens (UAN, ESI number, PAN, bank name / account / IFSC) are printed on the payslip but are only
  * ever read at generation time from the hidden EMPLOYEE_STATUTORY_IDS tab (see payslipReadIdentity_).
@@ -8614,7 +8227,6 @@ function pslBal_(type) {
 var PAYSLIP_IDENTITY_TOKENS = { UAN: 'UAN', ESI_NO: 'ESI_NO', PAN: 'PAN', BANK_NAME: 'BANK_NAME', BANK_ACCOUNT: 'BANK_ACCOUNT',
   ACCOUNT_NO: 'BANK_ACCOUNT', IFSC: 'IFSC' };
 function pslIdent_(field) { return function (row, emp, sal, ident) { return ident && ident[field] ? String(ident[field]) : ''; }; }
-
 /**
  * *_RATE tokens show the employee's fixed monthly structure effective for the period (SALARY_STRUCTURE, picked with
  * engine_pickSalary). Token functions receive (lockedRow, empMasterRow, salaryRow, identity, leaveBalance). A missing salary row makes
@@ -8626,17 +8238,14 @@ var PAYSLIP_RATE_COLUMNS = {
   PRO_DEV_RATE: 'PRO_DEV_PM_INR', COMMUNICATION_RATE: 'COMMUNICATION_PM_INR', UNIFORM_RATE: 'UNIFORM_PM_INR',
   HEAT_ALLOWANCE_RATE: 'HEAT_MASTER_INR', VDA_RATE: 'VDA_MASTER_INR', PRODUCTION_ALLOWANCE_RATE: 'PRODUCTION_MASTER_INR'
 };
-
 function pslRate_(col) {
   return function (row, emp, sal) {
     if (!sal) throw new Error('No SALARY_STRUCTURE row effective for ' + row.PERIOD + ' (' + col + ')');
     return payslipMoneyLine(sal[col]);
   };
 }
-
 /** Locked-row columns folded into the OTHER_ALLOWANCE token (earnings with no template line of their own). */
 var PAYSLIP_OTHER_ALLOWANCE_COLS = ['OTHER_ALLOWANCE', 'PRODUCTION_INCENTIVE', 'OT_EXTRA_WORK'];
-
 function pslCommonMap_() {
   var m = {
     PAYROLL_PERIOD: function (row) { return payslipPeriodLabel(row.PERIOD); },
@@ -8668,9 +8277,7 @@ function pslCommonMap_() {
   Object.keys(PAYSLIP_IDENTITY_TOKENS).forEach(function (t) { m[t] = pslIdent_(PAYSLIP_IDENTITY_TOKENS[t]); });
   return m;
 }
-
 function pslExtend_(base, extra) { Object.keys(extra).forEach(function (k) { base[k] = extra[k]; }); return base; }
-
 var PAYSLIP_TOKEN_MAP_STAFF = pslExtend_(pslCommonMap_(), {
   WEEKLY_OFF_DAYS: pslD_('WO_DAYS'),
   MEDICAL_RATE: pslRate_(PAYSLIP_RATE_COLUMNS.MEDICAL_RATE), PRO_DEV_RATE: pslRate_(PAYSLIP_RATE_COLUMNS.PRO_DEV_RATE),
@@ -8681,7 +8288,6 @@ var PAYSLIP_TOKEN_MAP_STAFF = pslExtend_(pslCommonMap_(), {
   // the STAFF template has no LEAVE_ENCASHMENT line: it is printed inside OTHER_ALLOWANCE
   OTHER_ALLOWANCE: pslSumL_(PAYSLIP_OTHER_ALLOWANCE_COLS.concat(['LEAVE_ENCASHMENT']))
 });
-
 var PAYSLIP_TOKEN_MAP_WORKER = pslExtend_(pslCommonMap_(), {
   WORKING_DAYS: pslD_('WORKING_DAYS'),
   HEAT_ALLOWANCE_RATE: pslRate_(PAYSLIP_RATE_COLUMNS.HEAT_ALLOWANCE_RATE),
@@ -8693,8 +8299,47 @@ var PAYSLIP_TOKEN_MAP_WORKER = pslExtend_(pslCommonMap_(), {
   // worker TOTAL_EARNINGS is a whole rupee (ROUND of the sum): print OT to whole rupees so the slip foots exactly (stored value unchanged)
   OT_AMOUNT: function (row) { return payslipMoneyLine(roundSheets(Number(row.OT_AMOUNT || 0))); }
 });
-
-/** Template key (STAFF | WORKER) of a category: PAYROLL_CATEGORY_CONFIG.PAYSLIP_TEMPLATE_KEY, else the built-in default. */
+/** CONSULTANT slip ("Consultancy fee statement"): only what calc_simple_ produces. No PF / ESI / PT / MLWF / leave balances. */
+var PAYSLIP_PAY_BASIS_LABELS = { DAILY_RATE: 'Daily rate', MONTHLY_GROSS_PRORATED: 'Monthly fee (prorated)' };
+function pslFeeRate_(row) {
+  var daily = String(row.PAY_BASIS || '').trim().toUpperCase() === 'DAILY_RATE';
+  return payslipMoney(daily ? row.RATE : row.FIXED_GROSS);
+}
+function pslBasisLabel_(row) {
+  var b = String(row.PAY_BASIS || '').trim().toUpperCase();
+  return PAYSLIP_PAY_BASIS_LABELS[b] || b;
+}
+/** Locked-row columns folded into OTHER_PAYMENTS (extras that calc_simple_ adds to the total). */
+var PAYSLIP_SIMPLE_EXTRA_COLS = ['OTHER_ALLOWANCE', 'PRODUCTION_INCENTIVE', 'OT_EXTRA_WORK'];
+function pslSimpleMap_(extra) {
+  var m = {
+    PAYROLL_PERIOD: function (row) { return payslipPeriodLabel(row.PERIOD); },
+    EMP_NAME: pslEmp_('EMPLOYEE_NAME', 'EMPLOYEE_NAME'),
+    EMP_ID: function (row, emp) { return String((emp && emp.EMP_ID) || row.EMP_ID || ''); },
+    DEPARTMENT: pslEmp_('DEPARTMENT', 'DEPARTMENT'),
+    DESIGNATION: pslEmp_('DESIGNATION', 'DESIGNATION'),
+    WORKING_DAYS: pslD_('WORKING_DAYS'), PRESENT_DAYS: pslD_('PRESENT_DAYS'), DAYS_PAYABLE: pslD_('WORKED_PAYABLE_DAYS'),
+    OT_HOURS: pslD_('OT_HOURS'), OT_AMOUNT: pslL_('OT_AMOUNT'), ARREARS: pslL_('ARREARS'),
+    OTHER_PAYMENTS: pslSumL_(PAYSLIP_SIMPLE_EXTRA_COLS),
+    TDS: pslL_('TDS'), SALARY_ADVANCE: pslL_('ADVANCE'), SOCIETY: pslL_('SOCIETY'), CANTEEN: pslL_('CANTEEN'),
+    OTHER_DEDUCTION: pslL_('OTHER_DEDUCTION'), TOTAL_DEDUCTIONS: pslM_('TOTAL_DEDUCTIONS'),
+    NET_PAY: pslM_('NET_PAY'),
+    NET_PAY_WORDS: function (row) { return amountToIndianWords(Number(row.NET_PAY || 0)); },
+    TEST_MARK: pslBlank_
+  };
+  ['PAN', 'BANK_NAME', 'BANK_ACCOUNT', 'IFSC'].forEach(function (t) { m[t] = pslIdent_(PAYSLIP_IDENTITY_TOKENS[t]); });
+  return pslExtend_(m, extra);
+}
+var PAYSLIP_TOKEN_MAP_CONSULTANT = pslSimpleMap_({
+  PAY_BASIS: pslBasisLabel_, FEE_RATE: pslFeeRate_,
+  PROFESSIONAL_FEE: pslM_('GROSS_EARNINGS'), TOTAL_FEE: pslM_('TOTAL_EARNINGS')
+});
+var PAYSLIP_TOKEN_MAP_PUNE = pslSimpleMap_({
+  DOJ: function (row, emp) { return payslipDoj(emp && emp.DOJ_AS_SOURCE); },
+  MONTHLY_GROSS: pslM_('FIXED_GROSS'), EARNED_GROSS: pslM_('GROSS_EARNINGS'), TOTAL_EARNINGS: pslM_('TOTAL_EARNINGS'),
+  WEEKLY_OFF_DAYS: pslD_('WO_DAYS'), PH_DAYS: pslD_('PH_DAYS'), EL_DAYS: pslD_('EL'), CL_DAYS: pslD_('CL'), SL_DAYS: pslD_('SL')
+});
+/** Template key (STAFF | WORKER | CONSULTANT | PUNE) of a category: PAYROLL_CATEGORY_CONFIG.PAYSLIP_TEMPLATE_KEY, else the built-in default. */
 function payslipTemplateKey(population) {
   var e = categoryEntry(population);
   if (e && e.payslip && e.templateKey) return e.templateKey;
@@ -8702,16 +8347,15 @@ function payslipTemplateKey(population) {
   if (population === POP.PERMANENT_WORKER) return 'WORKER';
   return '';
 }
-
 function payslipTokenMap(population) {
   var key = payslipTemplateKey(population);
   if (key === 'STAFF') return PAYSLIP_TOKEN_MAP_STAFF;
   if (key === 'WORKER') return PAYSLIP_TOKEN_MAP_WORKER;
+  if (key === 'CONSULTANT') return PAYSLIP_TOKEN_MAP_CONSULTANT;
+  if (key === 'PUNE') return PAYSLIP_TOKEN_MAP_PUNE;
   throw new Error('No payslip for population "' + population + '"');
 }
-
 // ---------------------------------------------------------------- pure template checks / replacements
-
 /** All {{TOKEN}} names in text. Drive text export escapes underscores (\_); those backslashes are ignored. */
 function extractTemplateTokens(templateText) {
   var out = [], seen = {}, re = /\{\{\s*([A-Za-z0-9_\\]+?)\s*\}\}/g, m;
@@ -8722,14 +8366,12 @@ function extractTemplateTokens(templateText) {
   }
   return out;
 }
-
 /** Fail-closed check: every token in the template must exist in the map. */
 function templateTokenCheck(templateText, map) {
   var tokens = extractTemplateTokens(templateText);
   var missing = tokens.filter(function (t) { return !Object.prototype.hasOwnProperty.call(map, t); });
   return { ok: missing.length === 0, tokens: tokens, missingTokens: missing };
 }
-
 /** {token: string} for every token of the population's map. Throws on non-numeric amounts. ident = identity record, bal = {EL, CL, SL} (or null). */
 function buildReplacements(population, lockedRow, emp, salary, ident, bal) {
   var map = payslipTokenMap(population), out = {};
@@ -8740,12 +8382,9 @@ function buildReplacements(population, lockedRow, emp, salary, ident, bal) {
   });
   return out;
 }
-
 function payslipFileName(empId, period) { return empId + '_' + period + '_Payslip.pdf'; }
 var PAYSLIP_TEST_MARK = 'TEST – NOT A PAYSLIP';
-
 function escapeRegex_(s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
-
 /** Pure: pending locked rows = not GENERATED in register for lockId, not already attempted in this job. */
 function payslipPending(lockedRows, registerRows, lockId, attempted, zeroPayIds) {
   var done = {}, tried = {};
@@ -8760,16 +8399,13 @@ function payslipPending(lockedRows, registerRows, lockId, attempted, zeroPayIds)
     return !done[id] && !tried[id];
   });
 }
-
 // ---------------------------------------------------------------- identity (UAN / ESI no / PAN / bank) from EMPLOYEE_STATUTORY_IDS
-
 /**
  * The only place the sensitive identity values live: the hidden, protected EMPLOYEE_STATUTORY_IDS tab (EMP_ID, UAN,
  * ESI_NO, PAN, BANK_NAME, BANK_ACCOUNT, IFSC), written by the HR-only employee dialog. Read at generation time only.
  */
 var PAYSLIP_IDENTITY_TAB = 'EMPLOYEE_STATUTORY_IDS';
 var PAYSLIP_IDENTITY_FIELDS = ['UAN', 'ESI_NO', 'PAN', 'BANK_NAME', 'BANK_ACCOUNT', 'IFSC'];
-
 /** Pure: header row -> {emp, UAN, ESI_NO, PAN, BANK_NAME, BANK_ACCOUNT, IFSC} 0-based indexes (-1 = absent). Exact header names. */
 function payslipIdentityColumns(headerRow) {
   var idx = {};
@@ -8781,7 +8417,6 @@ function payslipIdentityColumns(headerRow) {
   PAYSLIP_IDENTITY_FIELDS.forEach(function (f) { cols[f] = f in idx ? idx[f] : -1; });
   return cols;
 }
-
 /** Pure: cell -> printable text (integers without exponent / decimals, trimmed). */
 function payslipIdentityValue(v) {
   if (v == null || v === '') return '';
@@ -8789,7 +8424,6 @@ function payslipIdentityValue(v) {
   if (Object.prototype.toString.call(v) === '[object Date]') return '';
   return String(v).trim();
 }
-
 /**
  * Reads identity values for the given EMP_IDs from EMPLOYEE_STATUTORY_IDS (generation time only; values live in memory
  * for the duration of the batch and are never written anywhere). Only the EMP_ID column and the identity columns of the
@@ -8820,9 +8454,7 @@ function payslipReadIdentity_(population, empIds) {
   out.matched = hits.length;
   return out;
 }
-
 // ---------------------------------------------------------------- orchestration
-
 function payslipLockId_(period, population) {
   var rows = readObjects(TABS.PAYROLL_PERIOD_CATEGORY).filter(function (r) {
     return normalizePeriod(r.PAYROLL_MONTH) === period && String(r.PAYROLL_CATEGORY).trim() === population;
@@ -8830,7 +8462,6 @@ function payslipLockId_(period, population) {
   if (!rows.length) throw new Error('No PAYROLL_PERIOD_CATEGORY row for ' + period + ' x ' + population);
   return { status: String(rows[0].STATUS || '').trim(), lockId: String(rows[0].LOCK_ID || '').trim() };
 }
-
 /** Shared validation. Returns {lockId, folderId, lockedRows}. Throws (refuses) with a clear message. */
 function payslipPreflight_(period, population, lockId) {
   guardPeriod_(period);
@@ -8852,19 +8483,19 @@ function payslipPreflight_(period, population, lockId) {
   if (!lockedRows.length) throw new Error('No PAYROLL_LOCKED rows for LOCK_ID ' + useLock);
   return { lockId: useLock, folderId: folderId, lockedRows: lockedRows };
 }
-
 function payslipSubfolder_(parent, name) {
   var it = parent.getFoldersByName(name);
   return it.hasNext() ? it.next() : parent.createFolder(name);
 }
-
+var PAYSLIP_TEMPLATE_CONTROL_KEYS = { STAFF: 'PAYSLIP_TEMPLATE_STAFF_ID', WORKER: 'PAYSLIP_TEMPLATE_WORKER_ID',
+  CONSULTANT: 'PAYSLIP_TEMPLATE_CONSULTANT_ID', PUNE: 'PAYSLIP_TEMPLATE_PUNE_ID' };
 function payslipTemplateId_(population) {
-  var key = payslipTemplateKey(population) === 'STAFF' ? 'PAYSLIP_TEMPLATE_STAFF_ID' : 'PAYSLIP_TEMPLATE_WORKER_ID';
+  var key = PAYSLIP_TEMPLATE_CONTROL_KEYS[payslipTemplateKey(population)];
+  if (!key) throw new Error('No payslip template for population "' + population + '"');
   var id = String(getControl(key, '')).trim();
   if (!id) throw new Error(key + ' is blank in PAYROLL_CONTROL');
   return id;
 }
-
 function generateOnePayslip_(ctx, row, emp, salary, ident, bal) {
   var repl = buildReplacements(ctx.population, row, emp, salary, ident, bal);
   if (ctx.test) repl.TEST_MARK = PAYSLIP_TEST_MARK;
@@ -8889,7 +8520,6 @@ function generateOnePayslip_(ctx, row, emp, salary, ident, bal) {
     if (copy) { try { copy.setTrashed(true); } catch (e) { /* ignore */ } }
   }
 }
-
 /**
  * Generate payslips for a LOCKED period x population. Processes up to 25 employees per execution and
  * schedules a one-off continuation trigger when more remain.
@@ -8906,27 +8536,21 @@ function generatePayslips(period, population, lockId, job_) {
   var register = readObjects(TABS.PAYSLIP_REGISTER);
   var pending = payslipPending(pre.lockedRows, register, pre.lockId, attempted, zeroPayAllowedIdSet_());
   var batch = pending.slice(0, PAYSLIP_BATCH_SIZE);
-
   var master = {};
   readObjects(TABS.EMPLOYEE_MASTER).forEach(function (r) { var id = String(r.EMP_ID).trim(); if (!(id in master)) master[id] = r; });
-
   // SALARY_STRUCTURE read once; same effective-dated pick as the engine. Missing row -> that employee FAILS.
   var salaryByEmp = engine_pickSalary(engine_readOpt_('SALARY_STRUCTURE'), period);
-
   // UAN / ESI no / PAN / bank details: read from the hidden RAW master for this batch only; nothing is stored or logged
   var identity = payslipReadIdentity_(population, batch.map(function (r) { return String(r.EMP_ID); }));
-
   // EL / CL / SL available balances from the leave spreadsheet (read-only; never written anywhere; blank when not identifiable)
   var balances = { byEmp: {}, matched: 0, note: '' };
   try { balances = leave_readBalances_(population, batch.map(function (r) { return String(r.EMP_ID); })); } catch (e) {
     balances.note = String(e && e.message ? e.message : e);
   }
-
   var root = DriveApp.getFolderById(pre.folderId);
   var folder = payslipSubfolder_(payslipSubfolder_(root, period), population);
   var ctx = { period: period, population: population, templateId: templateId, folder: folder };
   var ok = 0, failed = [];
-
   batch.forEach(function (row) {
     var id = String(row.EMP_ID);
     attempted.push(id);
@@ -8943,7 +8567,6 @@ function generatePayslips(period, population, lockId, job_) {
     }
     appendObjects(TABS.PAYSLIP_REGISTER, [reg]);
   });
-
   var remaining = pending.length - batch.length;
   var continuing = false;
   if (remaining > 0) {
@@ -8961,7 +8584,6 @@ function generatePayslips(period, population, lockId, job_) {
   audit('PAYSLIPS_GENERATED', period, population, summary);
   return summary;
 }
-
 /** Time-trigger entry: resume the stored job and remove its own trigger(s). */
 function continuePayslips_() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
@@ -8978,9 +8600,86 @@ function continuePayslips_() {
     throw e;
   }
 }
-
+// ---------------------------------------------------------------- CONSULTANT / PUNE template Docs (created once, by the owner)
+/** Layout of the generated template Docs: title, then 2-column [label, token] tables. Tokens = exactly the keys of the token map. */
+var PAYSLIP_TEMPLATE_LAYOUTS = {
+  CONSULTANT: {
+    docName: 'VFL Consultancy Fee Statement - template',
+    title: 'Consultancy fee statement',
+    sections: [
+      ['Consultant', [['Name', 'EMP_NAME'], ['ID', 'EMP_ID'], ['Department', 'DEPARTMENT'], ['Designation', 'DESIGNATION'],
+        ['PAN', 'PAN'], ['Bank', 'BANK_NAME'], ['Account no.', 'BANK_ACCOUNT'], ['IFSC', 'IFSC']]],
+      ['Engagement', [['Fee basis', 'PAY_BASIS'], ['Fee rate (INR)', 'FEE_RATE'], ['Working days', 'WORKING_DAYS'],
+        ['Days present', 'PRESENT_DAYS'], ['Days payable', 'DAYS_PAYABLE']]],
+      ['Fee', [['Professional fee', 'PROFESSIONAL_FEE'], ['Overtime hours', 'OT_HOURS'], ['Overtime amount', 'OT_AMOUNT'],
+        ['Arrears', 'ARREARS'], ['Other payments', 'OTHER_PAYMENTS'], ['Total fee', 'TOTAL_FEE']]],
+      ['Deductions', [['TDS', 'TDS'], ['Advance recovery', 'SALARY_ADVANCE'], ['Society', 'SOCIETY'], ['Canteen', 'CANTEEN'],
+        ['Other deductions', 'OTHER_DEDUCTION'], ['Total deductions', 'TOTAL_DEDUCTIONS']]],
+      ['Net payable', [['Net payable (INR)', 'NET_PAY'], ['In words', 'NET_PAY_WORDS']]]
+    ]
+  },
+  PUNE: {
+    docName: 'VFL Pune Payslip - template',
+    title: 'Payslip',
+    sections: [
+      ['Employee', [['Name', 'EMP_NAME'], ['ID', 'EMP_ID'], ['Department', 'DEPARTMENT'], ['Designation', 'DESIGNATION'],
+        ['Date of joining', 'DOJ'], ['PAN', 'PAN'], ['Bank', 'BANK_NAME'], ['Account no.', 'BANK_ACCOUNT'], ['IFSC', 'IFSC']]],
+      ['Attendance', [['Working days', 'WORKING_DAYS'], ['Days present', 'PRESENT_DAYS'], ['Weekly offs', 'WEEKLY_OFF_DAYS'],
+        ['Public holidays', 'PH_DAYS'], ['EL', 'EL_DAYS'], ['CL', 'CL_DAYS'], ['SL', 'SL_DAYS'], ['Days payable', 'DAYS_PAYABLE']]],
+      ['Earnings', [['Monthly gross', 'MONTHLY_GROSS'], ['Earned gross', 'EARNED_GROSS'], ['Overtime hours', 'OT_HOURS'],
+        ['Overtime amount', 'OT_AMOUNT'], ['Arrears', 'ARREARS'], ['Other earnings', 'OTHER_PAYMENTS'], ['Total earnings', 'TOTAL_EARNINGS']]],
+      ['Deductions', [['TDS', 'TDS'], ['Salary advance', 'SALARY_ADVANCE'], ['Society', 'SOCIETY'], ['Canteen', 'CANTEEN'],
+        ['Other deductions', 'OTHER_DEDUCTION'], ['Total deductions', 'TOTAL_DEDUCTIONS']]],
+      ['Net pay', [['Net pay (INR)', 'NET_PAY'], ['In words', 'NET_PAY_WORDS']]]
+    ]
+  }
+};
+/** Token names a generated template for key (CONSULTANT | PUNE) contains, in layout order. */
+function payslipTemplateTokens_(key) {
+  var out = ['PAYROLL_PERIOD', 'TEST_MARK'];
+  PAYSLIP_TEMPLATE_LAYOUTS[key].sections.forEach(function (sec) { sec[1].forEach(function (r) { out.push(r[1]); }); });
+  return out;
+}
+/** Body text of a generated template (what templateTokenCheck reads). */
+function payslipTemplateText_(key) {
+  return payslipTemplateTokens_(key).map(function (t) { return '{{' + t + '}}'; }).join('\n');
+}
+function payslipCreateTemplateDoc_(key, folderId) {
+  var lay = PAYSLIP_TEMPLATE_LAYOUTS[key];
+  var doc = DocumentApp.create(lay.docName);
+  var body = doc.getBody();
+  body.clear();
+  body.appendParagraph(lay.title).setHeading(DocumentApp.ParagraphHeading.HEADING1);
+  body.appendParagraph('Period: {{PAYROLL_PERIOD}}');
+  body.appendParagraph('{{TEST_MARK}}');
+  lay.sections.forEach(function (sec) {
+    body.appendParagraph(sec[0]).setHeading(DocumentApp.ParagraphHeading.HEADING3);
+    body.appendTable(sec[1].map(function (r) { return [r[0], '{{' + r[1] + '}}']; }));
+  });
+  doc.saveAndClose();
+  var id = doc.getId();
+  if (folderId) DriveApp.getFileById(id).moveTo(DriveApp.getFolderById(folderId));
+  return id;
+}
+/**
+ * Owner-only, idempotent: creates the CONSULTANT and PUNE template Docs for keys whose PAYSLIP_TEMPLATE_*_ID is blank,
+ * stores each id in PAYROLL_CONTROL and moves the Doc into PAYSLIP_FOLDER_ID when set. An existing id is never overwritten.
+ */
+function createPayslipTemplates() {
+  notify_requireOwner_();
+  var folderId = String(getControl('PAYSLIP_FOLDER_ID', '')).trim();
+  var res = { created: [], skipped: [], folder: folderId ? 'moved into PAYSLIP_FOLDER_ID' : 'PAYSLIP_FOLDER_ID is blank: Docs left in My Drive' };
+  ['CONSULTANT', 'PUNE'].forEach(function (key) {
+    var ctl = PAYSLIP_TEMPLATE_CONTROL_KEYS[key];
+    if (String(getControl(ctl, '')).trim()) { res.skipped.push(key + ' (' + ctl + ' already set)'); return; }
+    var id = payslipCreateTemplateDoc_(key, folderId);
+    setControl(ctl, id, key === 'PUNE' ? 'Pune staff payslip template Doc' : 'Consultant payslip template Doc');
+    res.created.push({ key: key, control: ctl, docId: id });
+  });
+  audit('PAYSLIP_TEMPLATES_CREATE', '', '', res);
+  return res;
+}
 // ---------------------------------------------------------------- owner / HR test payslip (to the running user only)
-
 /** Pure: the row to print. Draft rows first (latest period, normal runs only), else the latest LOCKED row. period '' = latest. */
 function payslipTestPick(draftRows, lockedRows, empId, period) {
   var id = String(empId).trim().toUpperCase();
@@ -8997,7 +8696,6 @@ function payslipTestPick(draftRows, lockedRows, empId, period) {
   var l = latest(mine(lockedRows));
   return l ? { row: l, source: 'LOCKED' } : null;
 }
-
 /**
  * Sends the running user ONE real-looking payslip PDF built from the employee's draft (else locked) row, with the same code path,
  * template and tokens as real payslips, but marked TEST. Never writes PAYSLIP_REGISTER / PAYSLIP_EMAIL_LOG, never mails the employee,
@@ -9025,7 +8723,6 @@ function payslipTestSend(empId, period) {
   var tcheck = templateTokenCheck(DocumentApp.openById(templateId).getBody().getText(), payslipTokenMap(population));
   if (!tcheck.ok) throw new Error('Template has tokens with no mapping (fail closed): ' + tcheck.missingTokens.join(', '));
   if (MailApp.getRemainingDailyQuota() < 1) throw new Error('No e-mail quota left today');
-
   var note = '';
   var folderId = String(getControl('PAYSLIP_FOLDER_ID', '')).trim();
   var root;
@@ -9035,7 +8732,6 @@ function payslipTestSend(empId, period) {
     setControl('PAYSLIP_FOLDER_ID', folderId);
     note = '\nPAYSLIP_FOLDER_ID was blank: created Drive folder "VFL HR OS Payslips" and stored its id in PAYROLL_CONTROL.';
   } else root = DriveApp.getFolderById(folderId);
-
   var emp = null;
   readObjects(TABS.EMPLOYEE_MASTER).forEach(function (r) { if (!emp && String(r.EMP_ID).trim().toUpperCase() === id) emp = r; });
   var salary = engine_pickSalary(engine_readOpt_('SALARY_STRUCTURE'), prd)[id] || null;
@@ -9052,7 +8748,6 @@ function payslipTestSend(empId, period) {
   audit('TEST_PAYSLIP', prd, population, { empId: id, source: pick.source, sentTo: user, pdfId: res.pdfId });
   return 'Test payslip for ' + id + ' ' + prd + ' (from ' + pick.source + ' row) sent to ' + user + '.' + note;
 }
-
 // ===== 51_Email.gs =====
 /**
  * 51_Email.gs - Stage 8: payslip email queue and gated sending.
@@ -9063,23 +8758,19 @@ var EMAIL_QUOTA_RESERVE = 10;
 var EMAIL_CONTINUE_FN = 'continueEmails_';
 var EMAIL_JOB_PROP = 'EMAIL_JOBS';
 var EMAIL_RESUME_HOUR_IST = 9;
-
 function emailQuotaReserve_(control) {
   var v = Number(control && control.EMAIL_QUOTA_RESERVE);
   return control && control.EMAIL_QUOTA_RESERVE !== '' && control.EMAIL_QUOTA_RESERVE != null && isFinite(v) && v >= 0 ? Math.floor(v) : EMAIL_QUOTA_RESERVE;
 }
-
 /** Pure: does this error mean the daily mail quota is used up ("Service invoked too many times for one day: email")? */
 function emailIsQuotaError_(e) {
   return /too many times|quota|daily limit|limit exceeded/i.test(String(e && e.message ? e.message : e));
 }
-
 /** Pure: 09:00 Asia/Kolkata (03:30 UTC) of the day after `now` (IST calendar day). */
 function emailNextResumeAt_(now) {
   var ist = new Date((now || new Date()).getTime() + 330 * 60000);
   return new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate() + 1, EMAIL_RESUME_HOUR_IST, 0, 0) - 330 * 60000);
 }
-
 function emailJobs_() {
   try { return JSON.parse(PropertiesService.getScriptProperties().getProperty(EMAIL_JOB_PROP) || '[]') || []; } catch (e) { return []; }
 }
@@ -9090,7 +8781,6 @@ function emailSaveJobs_(jobs) {
 function emailTriggers_() {
   return ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === EMAIL_CONTINUE_FN; });
 }
-
 /** Remember the unfinished job and make sure exactly one resume trigger exists (next day 09:00 IST). */
 function emailScheduleResume_(period, population, lockId) {
   var jobs = emailJobs_().filter(function (j) { return !(j.period === period && j.population === population && j.lockId === lockId); });
@@ -9101,7 +8791,6 @@ function emailScheduleResume_(period, population, lockId) {
 function emailJobDone_(period, population, lockId) {
   emailSaveJobs_(emailJobs_().filter(function (j) { return !(j.period === period && j.population === population && j.lockId === lockId); }));
 }
-
 /** Counts only (no salaries) to the HR approver through notify_ (Telegram, else e-mail). Never throws. */
 function emailNotifyHr_(period, population, sum) {
   try {
@@ -9112,11 +8801,8 @@ function emailNotifyHr_(period, population, sum) {
     notify_(String(getControl('HR_APPROVER_EMAIL', '')), 'HR OS payslip emails', msg);
   } catch (e) { /* alerts never block sending */ }
 }
-
 function emailValid_(s) { return /^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(String(s == null ? '' : s).trim()); }
-
 function emailIsTrue_(v) { return v === true || (typeof v === 'string' && v.trim() === 'TRUE'); }
-
 /** Pure gate. Returns {allowed, reasons[]}. */
 function emailReleaseAllowed(controlMap, period, userEmail, accountsEmail) {
   var c = controlMap || {}, reasons = [];
@@ -9126,7 +8812,6 @@ function emailReleaseAllowed(controlMap, period, userEmail, accountsEmail) {
   if (!u || !a || u !== a) reasons.push('runner is not ACCOUNTS_APPROVER_EMAIL');
   return { allowed: reasons.length === 0, reasons: reasons };
 }
-
 /**
  * Pure. GENERATED register rows for lockId -> PAYSLIP_EMAIL_LOG rows to append (QUEUED, or SKIPPED for
  * blank/invalid email). Idempotent: an EMP_ID already in the log for lockId is skipped, except a previously
@@ -9157,21 +8842,17 @@ function buildEmailQueue(registerRows, master, existingLog, lockId) {
   });
   return out;
 }
-
 function emailSubject(period) { return 'Payslip – ' + payslipPeriodLabel(period) + ' – Varsha Forgings'; }
-
 function emailBody_(period) {
   return 'Dear Employee,\n\nPlease find attached your payslip for ' + payslipPeriodLabel(period) +
     '.\n\nThis is a system-generated email from Varsha Forgings Pvt Ltd. For any query, contact HR.\n\nRegards,\nVarsha Forgings';
 }
-
 /** LOCKED status + the LOCK_ID to work on: the given one (a supplementary lock) or the population's main LOCK_ID. */
 function email_lockOf_(period, population, lockId) {
   var st = payslipLockId_(period, population);
   var use = String(lockId || st.lockId || '').trim();
   return { status: st.status, lockId: use };
 }
-
 function queuePayslipEmailsOne_(period, population, lockId) {
   guardPeriod_(period);
   if (payslipPopulations().indexOf(population) < 0) throw new Error('Payslip emails are only for ' + payslipPopulations().join(' and '));
@@ -9187,7 +8868,6 @@ function queuePayslipEmailsOne_(period, population, lockId) {
   audit('PAYSLIP_EMAILS_QUEUED', period, population, summary);
   return summary;
 }
-
 function sendQueuedEmailsOne_(period, population, lockId, resume) {
   guardPeriod_(period);
   if (payslipPopulations().indexOf(population) < 0) throw new Error('Payslip emails are only for ' + payslipPopulations().join(' and '));
@@ -9244,7 +8924,6 @@ function sendQueuedEmailsOne_(period, population, lockId, resume) {
   emailNotifyHr_(period, population, summary);
   return summary;
 }
-
 /** Time-trigger entry: remove its own trigger(s), then resume each stored job (a job that hits the quota again re-schedules itself). */
 function continueEmails_() {
   emailTriggers_().forEach(function (t) { ScriptApp.deleteTrigger(t); });
@@ -9257,7 +8936,6 @@ function continueEmails_() {
   });
   return out;
 }
-
 /** Menu passes only the period: with no population, handle each payslip population (errors reported per population). */
 function emailEachPopulation_(fn, period, population, lockId) {
   if (population) return fn(period, population, lockId);
@@ -9267,11 +8945,9 @@ function emailEachPopulation_(fn, period, population, lockId) {
   });
   return out;
 }
-
 /** lockId (optional, needs a population): a supplementary (top-up) LOCK_ID instead of the population's main one. */
 function queuePayslipEmails(period, population, lockId) { return emailEachPopulation_(queuePayslipEmailsOne_, period, population, lockId); }
 function sendQueuedEmails(period, population, lockId) { return emailEachPopulation_(sendQueuedEmailsOne_, period, population, lockId); }
-
 // ===== 60_Status.gs =====
 /**
  * 60_Status.gs - payroll status engine (read-only). Answers "is every input for this period in?" per population.
@@ -9287,12 +8963,9 @@ function sendQueuedEmails(period, population, lockId) { return emailEachPopulati
 var STATUS_ITEM_KEYS = ['HOLIDAYS', 'WORKING_DAYS', 'ATTENDANCE', 'OT', 'CANTEEN', 'SOCIETY', 'ADVANCE'];
 var STATUS_FIRST_MONTH_NOTE = 'no previous month to compare - HR confirms via Mark feed complete';
 var STATUS_MAX_IDS = 10;
-
 // ---------------------------------------------------------------- pure helpers
-
 function status_id_(v) { return String(v == null ? '' : v).trim().toUpperCase(); }
 function status_str_(v) { return String(v == null ? '' : v).trim(); }
-
 /** blank / non-numeric -> NaN. */
 function status_num_(v) {
   if (v === '' || v == null) return NaN;
@@ -9300,35 +8973,28 @@ function status_num_(v) {
   var s = String(v).replace(/,/g, '').trim();
   return s === '' || isNaN(Number(s)) ? NaN : Number(s);
 }
-
 function status_inPeriod_(rows, col, period) {
   return (rows || []).filter(function (r) { return normalizePeriod(r[col]) === period; });
 }
-
 /** Up to STATUS_MAX_IDS ids, then ", +N more". */
 function statusIdList(ids) {
   var a = ids || [];
   var head = a.slice(0, STATUS_MAX_IDS).join(', ');
   return a.length > STATUS_MAX_IDS ? head + ', +' + (a.length - STATUS_MAX_IDS) + ' more' : head;
 }
-
 function status_item_(key, ok, detail, missing) {
   return { key: key, ok: !!ok, detail: detail, missing: missing || [] };
 }
-
 function status_feedComplete_(feedStatus, feed) {
   var v = (feedStatus || {})[feed];
   if (v && typeof v === 'object') v = v.STATUS;
   return status_id_(v) === 'COMPLETE';
 }
-
 // ---------------------------------------------------------------- the items (pure)
-
 function status_holidays_(inp) {
   var done = status_feedComplete_(inp.feedStatus, 'HOLIDAYS');
   return status_item_('HOLIDAYS', done, done ? 'HOLIDAYS feed COMPLETE' : 'HOLIDAYS feed not marked COMPLETE (HR OS > Month > Mark feed complete)');
 }
-
 function status_workingDays_(inp, pop) {
   var row = null;
   status_inPeriod_(inp.periodCat, 'PAYROLL_MONTH', inp.period).forEach(function (r) { if (!row && status_str_(r.PAYROLL_CATEGORY) === pop) row = r; });
@@ -9338,7 +9004,6 @@ function status_workingDays_(inp, pop) {
   if (wd > daysInMonth(inp.period)) return status_item_('WORKING_DAYS', false, 'WORKING_DAYS ' + wd + ' exceeds days in month');
   return status_item_('WORKING_DAYS', true, 'WORKING_DAYS=' + wd);
 }
-
 function status_attendance_(inp, popRoster) {
   var auto = inp.autoIds || {};
   var need = popRoster.filter(function (e) { return !auto[status_id_(e.EMP_ID)]; });
@@ -9361,7 +9026,6 @@ function status_attendance_(inp, popRoster) {
   if (missing.length) detail += '; missing ' + missing.length;
   return status_item_('ATTENDANCE', missing.length === 0, detail, missing);
 }
-
 /**
  * OT: synced for the period (OT_PENDING_<period> written by Sync OT - it is written even when the source is empty - or
  * INPUT_OT holds normalizer / HR_MANUAL rows of the period) and no pending (undecided) OT events in the OT window for the
@@ -9385,7 +9049,6 @@ function status_ot_(inp, pop) {
   if (pend > 0) return status_item_('OT', false, pend + ' OT request(s) still waiting for a manager decision');
   return status_item_('OT', true, stored ? 'OT synced, none pending' : 'OT rows present; Sync OT not run since (pending unknown)');
 }
-
 /**
  * Feed specs for the "same people as last month" rule. counted(row) = the row counts in the calculation; present(row) = the
  * row is an entry for the employee (a 0 amount counts). CANTEEN counts VALID (or blank status) rows, SOCIETY / ADVANCE
@@ -9399,7 +9062,6 @@ var STATUS_PREV_FEEDS = [
   { key: 'ADVANCE', rows: 'advanceRows', counted: function (r) { return status_id_(r.APPROVAL_STATUS) === 'APPROVED'; },
     present: function () { return true; }, balanceCol: 'CLOSING_BALANCE_INR' }
 ];
-
 function status_prevFeed_(inp, spec, popRoster) {
   var prev = engine_prevPeriod(inp.period);
   var all = inp[spec.rows] || [];
@@ -9440,7 +9102,6 @@ function status_prevFeed_(inp, spec, popRoster) {
   if (missing.length) detail += '; missing ' + missing.length;
   return { key: spec.key, ok: missing.length === 0, detail: detail, missing: missing, firstMonth: false };
 }
-
 /**
  * PURE core. inp = {period, populations:[{code, site}], roster:[{EMP_ID, PAYROLL_CATEGORY}] (period roster), autoIds:{ID:true},
  * feedStatus:{FEED:'COMPLETE'|'OPEN'}, periodCat, attendance, otPendingRaw, otRows, canteenRows, societyRows, advanceRows}
@@ -9460,11 +9121,8 @@ function payrollStatusCompute(inp) {
   var ready = pops.length > 0 && notReady.length === 0;
   return { period: inp.period, ready: ready, overall: { ready: ready, populations: pops.length, notReady: notReady }, populations: pops };
 }
-
 // ---------------------------------------------------------------- digest text (pure)
-
 var STATUS_TICK = '✅', STATUS_WAIT = '⏳';
-
 /**
  * Plain-text digest of a payrollStatusCompute result. opts.onlyKeys = ['ATTENDANCE'] limits the items, opts.sites = ['VFL']
  * limits the populations, opts.onlyOpen drops populations that are already ok for the shown items.
@@ -9487,7 +9145,6 @@ function statusDigestText(st, opts) {
   });
   return { text: lines.join('\n'), populationsShown: shown };
 }
-
 /** Pure. The payroll period the month-end digest is about on an ISO date = the PREVIOUS calendar month; day 1..10 only, else ''. */
 function statusDigestPeriod(todayIso) {
   var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(todayIso || ''));
@@ -9496,21 +9153,16 @@ function statusDigestPeriod(todayIso) {
   if (day < 1 || day > 10) return '';
   return engine_prevPeriod(m[1] + '-' + m[2]);
 }
-
 /** Pure. The period "Payroll status" offers by default (previous calendar month of the ISO date), clamped to the minimum. */
 function statusDefaultPeriod(todayIso, minPeriod) {
   var m = /^(\d{4})-(\d{2})-\d{2}$/.exec(String(todayIso || ''));
   var p = m ? engine_prevPeriod(m[1] + '-' + m[2]) : (minPeriod || HROS_MIN_PERIOD_FLOOR);
   return minPeriod && p < minPeriod ? minPeriod : p;
 }
-
 // ---------------------------------------------------------------- sheet reader
-
 function status_readOpt_(name) { return getSheet(name) ? readObjects(name) : []; }
-
 /** ISO date of today in the script time zone. */
 function status_todayIso_() { return Utilities.formatDate(new Date(), HROS_TZ, 'yyyy-MM-dd'); }
-
 /** Reads the sheets and returns payrollStatusCompute(...) for the period (no writes). */
 function payrollStatus(period) {
   guardPeriod_(period);
@@ -9540,14 +9192,15 @@ function payrollStatus(period) {
     prevPeriod: prev
   });
 }
-
 // ===== 61_Notify.gs =====
 /**
  * 61_Notify.gs - alerts: Telegram first, email (MailApp) as the fallback; stage notifications for the payroll flow.
  *
  * Secrets: the bot token lives ONLY in Script Properties (TELEGRAM_BOT_TOKEN), never in a sheet and never in a log / error text.
  * People: TELEGRAM_CHATS (CHAT_ID, NAME, USERNAME, FIRST_SEEN, EMAIL, ACTIVE). Anyone who presses Start in the bot is recorded
- * with a blank EMAIL; only the owner typing an email against a chat links it to a person. An unmapped chat never gets payroll data.
+ * with a blank EMAIL; the chat is linked to a person either by the owner typing the email in the sheet, or by the person
+ * sending their own work email to the bot - accepted only for a known HR OS recipient email not already linked to another chat
+ * (telegramPlanEmailLinks). An unmapped chat never gets payroll data.
  * No webhook is used: telegramPoll_() pulls getUpdates, on demand (menu "Telegram: refresh chats", via telegramPollUpdates_())
  * and automatically every 5 minutes once reminder triggers are installed (62_Reminders.gs, via telegramPollUpdatesTrigger_()) -
  * so pressing Start registers a person within about 5 minutes without the owner doing anything.
@@ -9558,11 +9211,11 @@ var TELEGRAM_TOKEN_PROP = 'TELEGRAM_BOT_TOKEN';
 var TELEGRAM_OFFSET_PROP = 'TELEGRAM_UPDATE_OFFSET';
 var TELEGRAM_API_ = 'https://api.telegram.org/bot';
 var TELEGRAM_MAX_TEXT = 3800;
-var TELEGRAM_START_REPLY = 'Registered. Ask the payroll owner to link you.';
-var TELEGRAM_REPEAT_REPLY = "You're registered. Ask the payroll owner to link your email in TELEGRAM_CHATS if alerts aren't reaching you yet.";
-
+var TELEGRAM_START_REPLY = 'Registered. Now send me your work email address (just the address, nothing else) to receive HR OS alerts.';
+var TELEGRAM_REPEAT_REPLY = "You're registered. If alerts aren't reaching you yet, send me your work email address (just the address, nothing else).";
+var TELEGRAM_NOT_RECIPIENT_REPLY = 'This email is not an HR OS recipient - ask the payroll owner.';
+var TELEGRAM_TAKEN_REPLY = 'This email is already linked to another chat - ask the payroll owner.';
 // ---------------------------------------------------------------- pure helpers
-
 /** Pure. "a@x.com, B@y.com; c@z" -> ['a@x.com','b@y.com'] (lower-cased, deduplicated, must contain @). */
 function notifyEmailList(v) {
   var seen = {}, out = [];
@@ -9572,7 +9225,6 @@ function notifyEmailList(v) {
   });
   return out;
 }
-
 /** Pure. TELEGRAM_CHATS rows -> {email: [chatId,...]} for ACTIVE rows with an EMAIL (ACTIVE blank counts as Y; only N switches off). */
 function notifyChatMap(rows) {
   var map = {};
@@ -9586,7 +9238,6 @@ function notifyChatMap(rows) {
   });
   return map;
 }
-
 /**
  * Pure. getUpdates result array + known chat ids -> {offset, newChats:[{chatId,name,username}], replyTo:[chatId], repeatTo:[chatId]}.
  * Only a private chat is looked at. A chat not yet known that sends /start (or /start@bot ...) is recorded and goes in
@@ -9617,15 +9268,49 @@ function telegramPlanUpdates(updates, knownChatIds, prevOffset) {
   });
   return { offset: offset, newChats: newChats, replyTo: newChats.map(function (c) { return c.chatId; }), repeatTo: repeatTo };
 }
-
+/**
+ * Pure. Every email HR OS sends alerts to, from the PAYROLL_CONTROL map: HR / Accounts / owner approvers and all
+ * REGISTER_ENTRY_EMAILS[_<SITE>] lists. Lower-cased, deduplicated.
+ */
+function notifyKnownRecipients(ctl) {
+  var raw = [];
+  Object.keys(ctl || {}).forEach(function (k) {
+    if (k === 'HR_APPROVER_EMAIL' || k === 'ACCOUNTS_APPROVER_EMAIL' || k === 'OWNER_APPROVER_EMAIL' || k.indexOf('REGISTER_ENTRY_EMAILS') === 0) raw.push(ctl[k]);
+  });
+  return notifyEmailList(raw.join(' '));
+}
+/**
+ * Pure. A known chat with a blank EMAIL that sends a single email address is linked to it, only when the address is in
+ * recipients (notifyKnownRecipients) and no other TELEGRAM_CHATS row (any ACTIVE state) already has it.
+ * updates = getUpdates result; chatRows = TELEGRAM_CHATS rows; recipients = lower-case emails.
+ * @returns {{links:[{chatId,email}], replies:[{chatId,text}]}}
+ */
+function telegramPlanEmailLinks(updates, chatRows, recipients) {
+  var allowed = {}, taken = {}, blank = {}, links = [], replies = [];
+  (recipients || []).forEach(function (e) { allowed[String(e).trim().toLowerCase()] = true; });
+  (chatRows || []).forEach(function (r) {
+    var id = String(r.CHAT_ID == null ? '' : r.CHAT_ID).trim(), email = String(r.EMAIL == null ? '' : r.EMAIL).trim().toLowerCase();
+    if (email) taken[email] = id; else if (id) blank[id] = true;
+  });
+  (updates || []).forEach(function (u) {
+    var m = u && u.message;
+    if (!m || !m.chat || m.chat.type !== 'private') return;
+    var id = String(m.chat.id), text = String(m.text || '').trim();
+    if (!blank[id] || !/^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$/.test(text)) return;
+    var email = text.toLowerCase();
+    if (!allowed[email]) { replies.push({ chatId: id, text: TELEGRAM_NOT_RECIPIENT_REPLY }); return; }
+    if (taken[email] && taken[email] !== id) { replies.push({ chatId: id, text: TELEGRAM_TAKEN_REPLY }); return; }
+    taken[email] = id; delete blank[id];
+    links.push({ chatId: id, email: email });
+    replies.push({ chatId: id, text: 'Linked to ' + email + '. You will now receive HR OS alerts.' });
+  });
+  return { links: links, replies: replies };
+}
 // ---------------------------------------------------------------- token / Telegram API
-
 function notify_props_() { return PropertiesService.getScriptProperties(); }
-
 function notify_token_() {
   try { return String(notify_props_().getProperty(TELEGRAM_TOKEN_PROP) || '').trim(); } catch (e) { return ''; }
 }
-
 /** Calls a Bot API method. Never throws, never returns the token / URL: {ok, status, result, error}. */
 function telegramApi_(token, method, payload) {
   try {
@@ -9639,16 +9324,13 @@ function telegramApi_(token, method, payload) {
     return { ok: false, status: 0, result: null, error: 'fetch failed' };
   }
 }
-
 // ---------------------------------------------------------------- chats registry
-
 function notify_chatRows_() { return getSheet(TABS.TELEGRAM_CHATS) ? readObjects(TABS.TELEGRAM_CHATS) : []; }
-
 /**
  * Shared core for both the manual menu refresh and the automatic 5-minute trigger: pulls pending bot updates
  * (getUpdates, stored offset, no webhook), records every new /start chat in TELEGRAM_CHATS (EMAIL blank, ACTIVE Y),
  * replies once to each new chat, and once more (a different, shorter message) to a chat that already exists but sends
- * /start again. Throws if there is no token yet or getUpdates fails - callers decide how to handle that.
+ * /start again. A chat that sends its work email is linked to it when allowed (telegramPlanEmailLinks). Throws if there is no token yet or getUpdates fails - callers decide how to handle that.
  * Returns {updates, newChats, names}.
  */
 function telegramPoll_() {
@@ -9670,20 +9352,26 @@ function telegramPoll_() {
       return { CHAT_ID: c.chatId, NAME: c.name, USERNAME: c.username, FIRST_SEEN: nowIso_(), EMAIL: '', ACTIVE: 'Y' };
     }), { textHeaders: ['CHAT_ID'] });
   }
+  var linkPlan = telegramPlanEmailLinks(updates, notify_chatRows_(), notifyKnownRecipients(readControlMap()));
+  if (linkPlan.links.length) {
+    var rowOf = {};
+    notify_chatRows_().forEach(function (r) { rowOf[String(r.CHAT_ID).trim()] = r._row; });
+    updateRows(sheet, linkPlan.links.map(function (l) { return { row: rowOf[l.chatId], values: { EMAIL: l.email } }; }));
+    linkPlan.links.forEach(function (l) { audit('TELEGRAM_LINK', '', '', { chatId: l.chatId, email: l.email }); });
+  }
   // the offset is stored after the rows are written: a failed write re-reads the same updates next time (no chat is lost)
   if (plan.offset > prevOffset) props.setProperty(TELEGRAM_OFFSET_PROP, String(plan.offset));
   plan.replyTo.forEach(function (chatId) { telegramApi_(token, 'sendMessage', { chat_id: chatId, text: TELEGRAM_START_REPLY }); });
   plan.repeatTo.forEach(function (chatId) { telegramApi_(token, 'sendMessage', { chat_id: chatId, text: TELEGRAM_REPEAT_REPLY }); });
+  linkPlan.replies.forEach(function (r) { telegramApi_(token, 'sendMessage', { chat_id: r.chatId, text: r.text }); });
   return { updates: updates.length, newChats: plan.newChats.length, names: plan.newChats.map(function (c) { return c.name || c.username || c.chatId; }) };
 }
-
 /** Manual version (menu "Telegram: refresh chats"): same polling as telegramPoll_(), plus an audit row for the click. */
 function telegramPollUpdates_() {
   var out = telegramPoll_();
   audit('TELEGRAM_REFRESH', '', '', { updates: out.updates, newChats: out.newChats });
   return out;
 }
-
 /**
  * Automatic version (62_Reminders.gs installs this on a 5-minute time trigger): the same polling as telegramPoll_(),
  * but silent and safe for a trigger nobody is watching - no bot token yet is not an error (returns quietly), and any
@@ -9697,18 +9385,14 @@ function telegramPollUpdatesTrigger_() {
     try { audit('TELEGRAM_POLL_ERROR', '', '', String(e && e.message ? e.message : e)); } catch (e2) { /* the log never blocks the trigger */ }
   }
 }
-
 // ---------------------------------------------------------------- notify_
-
 function notify_audit_(subject, channel, ok, to) {
   try { audit('NOTIFY', '', '', { subject: String(subject).slice(0, 120), channel: channel, ok: !!ok, to: to }); } catch (e) { /* the log never blocks an alert */ }
 }
-
 function notify_email_(email, subject, text) {
   if (typeof MailApp === 'undefined') return false; // not running inside Apps Script
   try { MailApp.sendEmail({ to: email, subject: subject, body: text }); return true; } catch (e) { return false; }
 }
-
 /**
  * Sends subject + text to each email: Telegram to its mapped ACTIVE chat(s) when a token exists, otherwise (no token, no
  * mapped chat, or every Telegram send failed) an email via MailApp. Never throws. Returns [{to, channel:'TELEGRAM'|'EMAIL'|'NONE', ok}].
@@ -9740,16 +9424,13 @@ function notify_(emails, subject, text) {
   } catch (e) { /* notify_ never throws */ }
   return out;
 }
-
 // ---------------------------------------------------------------- owner-only menu actions
-
 function notify_requireOwner_() {
   var owner = getOwnerApproverEmail().toLowerCase(), user = auditUser_().toLowerCase();
   if (!owner) throw new Error('OWNER_APPROVER_EMAIL is not set in PAYROLL_CONTROL');
   if (user !== owner) throw new Error('Owner only: log in as OWNER_APPROVER_EMAIL (' + owner + ')');
   return user;
 }
-
 /** Validates the token with getMe, then stores it in Script Properties. The token is never logged or echoed. */
 function telegramSetToken(token) {
   notify_requireOwner_();
@@ -9761,14 +9442,12 @@ function telegramSetToken(token) {
   audit('TELEGRAM_TOKEN_SET', '', '', { bot: me.result && me.result.username ? '@' + me.result.username : '' });
   return 'Bot token saved' + (me.result && me.result.username ? ' (bot @' + me.result.username + ')' : '') + '. Now ask each person to open the bot and press Start.';
 }
-
 function telegramRefreshChats() {
   notify_requireOwner_();
   var r = telegramPollUpdates_();
   return r.newChats + ' new chat(s) registered' + (r.names.length ? ': ' + r.names.join(', ') : '') + '. ' + r.updates +
     ' update(s) read.\nType each person\'s email in the EMAIL column of TELEGRAM_CHATS to link them.';
 }
-
 /** Sends a test message to the logged-in user (Telegram when linked, else email) and says which channel was used. */
 function telegramSendTestToMe() {
   var me = auditUser_();
@@ -9779,19 +9458,15 @@ function telegramSendTestToMe() {
   var why = r.channel === 'EMAIL' && notify_token_() ? ' (your chat is not linked yet: type your email in TELEGRAM_CHATS)' : '';
   return (r.ok ? 'Sent via ' : 'FAILED via ') + r.channel + ' to ' + r.to + why;
 }
-
 // ---------------------------------------------------------------- stage notifications
-
 function stage_fmt_(n) {
   var x = Number(n);
   return isFinite(x) ? x.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',') : '0.00';
 }
-
 /** Kill switch: PAYROLL_CONTROL STAGE_NOTIFICATIONS = N turns the stage messages off (anything else = on). */
 function stage_enabled_() {
   return String(getControl('STAGE_NOTIFICATIONS', 'Y')).trim().toUpperCase() !== 'N';
 }
-
 /** Pure. One stage message: {subject, text, to:[roles]} for kind CALC | HR_APPROVED | ACCOUNTS_APPROVED | LOCKED. */
 function stageMessage(kind, d) {
   var pop = d.population || '', per = d.period;
@@ -9807,7 +9482,6 @@ function stageMessage(kind, d) {
   if (kind === 'LOCKED') return { subject: 'Locked - ' + pop + ' ' + per, text: 'Locked. ' + head + '\nNext: generate payslips.', to: ['HR'] };
   return null;
 }
-
 function stage_recipients_(roles) {
   var out = [];
   roles.forEach(function (r) {
@@ -9817,13 +9491,11 @@ function stage_recipients_(roles) {
   });
   return notifyEmailList(out);
 }
-
 /** Payable rows -> {employees, net}. Uses the engine's payable-row filter (held rows are not payable). */
 function stage_totals_(rows) {
   var pay = engine_payableRows_(rows || []);
   return { employees: pay.length, net: engine_sum_(pay, 'NET_PAY') };
 }
-
 /**
  * The hook the payroll actions call AFTER their work is done. Wraps EVERYTHING in try/catch: a failing notification can
  * never fail, slow down by more than a send, or roll back the payroll action. d carries what the action already computed:
@@ -9844,7 +9516,6 @@ function stageNotifySafe_(kind, d) {
     return null;
   }
 }
-
 // ===== 62_Reminders.gs =====
 /**
  * 62_Reminders.gs - time-driven alerts: daily attendance reminder (11:00) + escalation (14:00), month-end input digest
@@ -9867,7 +9538,6 @@ var REMINDER_HANDLERS = {
 var HROS_PLATFORM_MAX_TRIGGERS = 20;
 var REMINDER_FROM_DEFAULT = '2026-10-01';
 var DIGEST_DONE_PROP_PREFIX = 'DIGEST_ALL_READY_SENT_';
-
 /**
  * VFL runs a 24-hour "shift day" 07:00 -> 07:00 the next calendar day (e.g. shift-day "6 Oct" = 6 Oct 07:00 to
  * 7 Oct 07:00); the daily attendance form's Date field holds the shift-day's START date. At 11:00 / 14:00 on
@@ -9876,38 +9546,30 @@ var DIGEST_DONE_PROP_PREFIX = 'DIGEST_ALL_READY_SENT_';
  */
 var REMINDER_SITE_NAMES = { VFL: 'VFL Waluj', PUNE: 'Pune' };
 var REMINDER_MONTH_ABBR_ = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
 function reminderHandlerNames_() { return Object.keys(REMINDER_HANDLERS); }
-
 /** The shift-day to check/remind about, given today's calendar date: yesterday. */
 function reminderShiftDay_(todayIso) { return leave_addDays_(todayIso, -1); }
-
 /** 'YYYY-MM-DD' -> 'DD-Mon' (e.g. '2026-10-06' -> '06-Oct'). */
 function reminderFmtDMon_(iso) {
   var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
   if (!m) return String(iso || '');
   return m[3] + '-' + REMINDER_MONTH_ABBR_[+m[2] - 1];
 }
-
 /** 'YYYY-MM-DD' -> 'DD-Mon-YYYY' (e.g. '2026-10-06' -> '06-Oct-2026'). */
 function reminderFmtDMonYYYY_(iso) {
   var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
   if (!m) return String(iso || '');
   return m[3] + '-' + REMINDER_MONTH_ABBR_[+m[2] - 1] + '-' + m[1];
 }
-
 /** Display name for a reminder message ("VFL Waluj" / "Pune"); falls back to the site code itself. */
 function reminderSiteName_(site) { return REMINDER_SITE_NAMES[site] || site; }
-
 /** The plain-text sentence naming the shift-day and its 07:00-07:00 boundary, e.g.
  * "Daily attendance for VFL Waluj not received for shift-day 06-Oct-2026 (07:00 06-Oct to 07:00 07-Oct)." */
 function reminderShiftDayText_(site, shiftDate) {
   return 'Daily attendance for ' + reminderSiteName_(site) + ' not received for shift-day ' + reminderFmtDMonYYYY_(shiftDate) +
     ' (07:00 ' + reminderFmtDMon_(shiftDate) + ' to 07:00 ' + reminderFmtDMon_(leave_addDays_(shiftDate, 1)) + ').';
 }
-
 // ---------------------------------------------------------------- pure
-
 /**
  * Pure. What to do for one site on one date. args: {site, date, from (ISO, PAYROLL_CONTROL DAILY_REMINDER_FROM), weeklyOff
  * (SUN..SAT), holidays (HOLIDAY_CALENDAR rows), dailyRows (ATTENDANCE_DAILY rows), hasPopulations}.
@@ -9923,7 +9585,6 @@ function reminderDecision(a) {
   });
   return got ? { site: a.site, action: 'SKIP', reason: 'daily attendance received' } : { site: a.site, action: 'SEND', reason: 'not received' };
 }
-
 /**
  * Pure. Existing triggers [{handler}] -> {create:[handlers missing], present:[handlers already there], total}. Throws when
  * creating them would pass maxTriggers. Foreign triggers are only counted, never touched.
@@ -9939,9 +9600,7 @@ function planReminderTriggers(existing, maxTriggers) {
   }
   return { create: create, present: present, total: (existing || []).length + create.length };
 }
-
 // ---------------------------------------------------------------- daily attendance reminder
-
 function reminder_liveUrl_(site) {
   var def = ATT_FORM_DEFS[site];
   try {
@@ -9950,7 +9609,6 @@ function reminder_liveUrl_(site) {
   } catch (e) { /* fall through */ }
   return '(form link unavailable - ask HR)';
 }
-
 /**
  * mode 'REMINDER' -> REGISTER_ENTRY_EMAILS_<SITE>; 'ESCALATION' -> the same people plus the owner, only for sites still missing.
  * todayIso is today's calendar date (defaults to today); the shift-day actually checked is todayIso - 1 day (see
@@ -9978,27 +9636,21 @@ function attendanceReminderRun_(mode, todayIso) {
   });
   return out;
 }
-
 /** 11:00 time trigger. No-op before DAILY_REMINDER_FROM, on the site's weekly off and on its paid holidays. */
 function dailyAttendanceReminder() { return attendanceReminderRun_('REMINDER'); }
-
 /** 14:00 time trigger: if a site is still missing, the owner is told too. */
 function dailyAttendanceEscalation() { return attendanceReminderRun_('ESCALATION'); }
-
 // ---------------------------------------------------------------- month-end input digest
-
 function digest_periodLocked_(period) {
   var st = getPeriodStatusMap(period), pops = populationList();
   return pops.length > 0 && pops.every(function (p) { return st[p] === PERIOD_STATUS.LOCKED; });
 }
-
 /**
  * 11:05 time trigger, day 1-10 of the month after the payroll period (period = previous calendar month). HR gets the full
  * digest, the site's REGISTER_ENTRY_EMAILS_<SITE> get their site's attendance lines. Once every population is ready one
  * "all inputs received" message goes to HR and the owner and the digest stops for that period.
  */
 function inputDigest() { return inputDigestRun_(status_todayIso_()); }
-
 function inputDigestRun_(todayIso) {
   var period = statusDigestPeriod(todayIso);
   if (!period) return { skipped: 'outside day 1-10' };
@@ -10027,9 +9679,7 @@ function inputDigestRun_(todayIso) {
   audit('INPUT_DIGEST', period, '', { allReady: false, notReady: st.overall.notReady });
   return { period: period, ready: false, sent: sentHr.concat(sentSites) };
 }
-
 // ---------------------------------------------------------------- install / remove (owner only, explicit menu actions)
-
 function installReminderTriggers() {
   notify_requireOwner_();
   var existing = ScriptApp.getProjectTriggers().map(function (t) { return { handler: t.getHandlerFunction() }; });
@@ -10046,7 +9696,6 @@ function installReminderTriggers() {
   audit('REMINDER_TRIGGERS_INSTALL', '', '', res);
   return res;
 }
-
 function removeReminderTriggers() {
   notify_requireOwner_();
   var names = reminderHandlerNames_(), removed = [];
@@ -10058,7 +9707,6 @@ function removeReminderTriggers() {
   audit('REMINDER_TRIGGERS_REMOVE', '', '', { removed: removed });
   return { removed: removed };
 }
-
 // ===== 63_CorrectionsLog.gs =====
 /**
  * 63_CorrectionsLog.gs - the ONE onEdit simple trigger in this project (Apps Script runs only one; there was none
@@ -10071,7 +9719,6 @@ function removeReminderTriggers() {
  * The watch-list is read from hrosTabSpecs_() (02_Setup.gs) so it can never drift from the real protect list; a
  * dedicated test asserts the two stay identical.
  */
-
 /**
  * Pure (sheet access only through readControlMap, wrapped). Every tab name onEdit watches: every hrosTabSpecs_ tab
  * with a protect list (except CORRECTIONS_LOG itself, to avoid logging its own writes), plus the dynamic
@@ -10090,7 +9737,6 @@ function correctionsLogWatchList_() {
   dyn.forEach(function (n) { if (out.indexOf(n) < 0) out.push(n); });
   return out;
 }
-
 /**
  * The single onEdit simple trigger (Apps Script fires this automatically for any user edit in the Sheets UI; no
  * installation needed, and only one onEdit function may exist project-wide). Entirely wrapped so a logging failure
@@ -10120,24 +9766,488 @@ function onEdit(e) {
       NEW_VALUE: newVal, USER_EMAIL: userEmail || 'unknown' }]);
   } catch (err) { /* never block the user's edit */ }
 }
-
-// ===== 64_MonthlyAutoPrep.gs =====
+// ===== 64_RunPayroll.gs =====
 /**
- * 63_MonthlyAutoPrep.gs - unattended monthly data prep.
+ * 64_RunPayroll.gs - the RUN_PAYROLL control tab: pick a month and a category, see a live checklist, press a button.
+ *
+ * Buttons are over-grid images with an assigned script (Sheet.insertImage + OverGridImage.assignScript), NOT an installable
+ * onEdit trigger: an assigned script runs as the person who clicks, so every role check (HR / Accounts / owner approver),
+ * lock and audit row behaves exactly as when the same person uses the HR OS menu; an installable trigger would run as
+ * whoever installed it. No trigger is used, so ATT_MAX_TRIGGERS / REMINDER_HANDLERS / installTriggers are untouched.
+ * Buttons only call the existing functions (prepareMonth, checkReadiness, calculateDraft, hrApprove, accountsApprove,
+ * lockPeriod, generatePayslips) for the selected month and category (ALL = every active category in configured order, one
+ * failing category never stops the others). RUN_PAYROLL is protected like other system tabs except the two input cells.
+ *
+ * Pure (tested): runPayroll_periodOptions, runPayroll_categoryOptions, runPayroll_resolveSelection, runPayroll_buildStatus,
+ * runPayroll_describeResult, runPayroll_runAction. Sheet-touching: everything named *_read*, *_write*, *_setup_, the btn* handlers.
+ */
+var RUNP_ALL = 'ALL';
+var RUNP_MONTH_CELL = 'B2';
+var RUNP_CATEGORY_CELL = 'B3';
+var RUNP_REFRESHED_ROW = 4;
+var RUNP_BUTTON_ROWS = [6, 7];
+var RUNP_RESULT_TITLE_ROW = 9;
+var RUNP_RESULT_HEADER_ROW = 10;
+var RUNP_RESULT_FIRST_ROW = 11;
+var RUNP_STATUS_TITLE_ROW = 20;
+var RUNP_STATUS_HEADER_ROW = 21;
+var RUNP_STATUS_FIRST_ROW = 22;
+var RUNP_MAX_POPULATIONS = 8;
+var RUNP_STATUS_COLUMNS = [
+  { key: 'POPULATION', title: 'Category' }, { key: 'PREPARED', title: 'Month prepared' }, { key: 'WORKING_DAYS', title: 'Working days' },
+  { key: 'ATTENDANCE', title: 'Attendance rows / approved' }, { key: 'FEEDS', title: 'Feeds complete' },
+  { key: 'SALARY', title: 'Salary structure approved' }, { key: 'STATUTORY', title: 'Statutory approved' },
+  { key: 'CATEGORY', title: 'Category config approved' }, { key: 'READINESS', title: 'Readiness (last check)' },
+  { key: 'HEADCOUNT', title: 'Draft headcount' }, { key: 'GROSS', title: 'Draft gross' }, { key: 'NET', title: 'Draft net' },
+  { key: 'APPROVAL', title: 'Approval / lock' }, { key: 'PAYSLIPS', title: 'Payslips generated / locked' }
+];
+var RUNP_LEVEL_COLORS = { ok: '#c6efce', warn: '#ffeb9c', bad: '#ffc7ce', none: '#f2f2f2' };
+var RUNP_OUTCOME_COLORS = { OK: '#c6efce', REFUSED: '#ffeb9c', ERROR: '#ffc7ce' };
+/** id -> {title, label, handler (global function the image button is assigned to), confirm}. Order = button order (4 per row). */
+var RUNP_ACTIONS = [
+  { id: 'REFRESH', title: 'Refresh status', handler: 'runPayrollBtnRefresh' },
+  { id: 'PREPARE', title: 'Prepare month', handler: 'runPayrollBtnPrepare', periodLevel: true },
+  { id: 'READINESS', title: 'Check readiness', handler: 'runPayrollBtnReadiness' },
+  { id: 'DRAFT', title: 'Calculate draft', handler: 'runPayrollBtnDraft' },
+  { id: 'HR', title: 'HR approve', handler: 'runPayrollBtnHrApprove', confirm: true },
+  { id: 'ACCOUNTS', title: 'Accounts approve', handler: 'runPayrollBtnAccountsApprove', confirm: true },
+  { id: 'LOCK', title: 'Lock', handler: 'runPayrollBtnLock', confirm: true },
+  { id: 'PAYSLIPS', title: 'Generate payslips', handler: 'runPayrollBtnPayslips', confirm: true }
+];
+/** 210 x 36 px PNGs rendered by scripts/make-run-payroll-buttons.js. */
+var RUNP_BUTTON_PNG = {
+  REFRESH: 'iVBORw0KGgoAAAANSUhEUgAAANIAAAAkCAYAAAD8UmRGAAABI0lEQVR42u3cQQ6CMBRFUVbjUtyA+1+LDpyZKNS+XwockjuxJXxevUn9QZblx3G7P54A3iwth8CATqkEBHTKJBigUyaBAAGZhAEQCdhfJEEAAZmEABAJIBJApBXWjtb5n+el5/fW03qdb+dvHU+vQ/p+U+vbmk9r/UQiEpGuJNLW8dYbTc+fvZ50/tX1jR6vFoVIRCISkYhEJCIRiUhEmq3ZMPv86h/f6XVIidSbU3p8dJOBSEQi0hG3dumtTO/8Ue3nWa5/9K3b6O8LkYhEpDOL9O/n1UGm6iESkYhEJCKdrf2deoRkr3pamw3V7evqZkO1CNXNISIRiUhXEAnwNwoARAKIBHiTEOC9dgCIBOwsEpmAgERkAkISkQkISUQq4D95Xmo6DpeiQu6EAAAAAElFTkSuQmCC',
+  PREPARE: 'iVBORw0KGgoAAAANSUhEUgAAANIAAAAkCAYAAAD8UmRGAAABF0lEQVR42u3cTW7CMBCA0ZyHy3EcjgsLdixIPDP+wbxI36IUUnfKQ1ZEOY4vx+3+eEp6d7QcBiYlURmQlMRkMFISk4FIBZgMQwJJmg/JIKQCTIYggSSBJIEU7Ozoff/Px7We/+xxo9cfnX/r91vXf/X80b9X9PcDCSSQQMoPuur+q60nu/7sC9nV26MwqiCDBBJIIIG0K6To16PPBxJIIIG078WG1S9m9LrIMAvS1S1f68/rPSeQQALJ1q5+q9R7Pdkn6uityWpbWVs7kEAC6XchRW9fBVL1+kECCSSQQJoNadRbTmY9Ef/lLUIggQQSSP6NQgJJAkkCSZJPEpJ8rp0EkrQ9JJikAkQwSUWIYJKKEEElxfC8AN75c3w9hu4hAAAAAElFTkSuQmCC',
+  READINESS: 'iVBORw0KGgoAAAANSUhEUgAAANIAAAAkCAYAAAD8UmRGAAABJElEQVR42u3cQQ6DIBRFUdfTzXU5XW476MzEiviIn3pI7qhE4OlNAKnL8qM8nq83gC/LkSIw4KRUAgJOyiQY4KRMAgECMgkDIBJwvUiCAAIyCQEgEkAkgEgrtspWvb3r7F23tZ10f1K5HO13eryt9We7v+lxE4lIRJpJpN7gUvVH9ScV8CzjTf/emmt6vKPuI5GIRKR/EKnag5Vuj0jH2iMSkYhEpHoitS7+eheVvf1JB3z1IvpqkfZyHr350VufSEQi0p1EuuvULr3dXn1qV20qPWrqRyQiEcl7pHm3v9NTUyIRiUhEIpIjQmMe9FGbB7MfEap2NIhIRCJSRZEAf6MAQCSASIAvCQHwXTuASEAxkcgEBCQiExCSiExASCJSAX3yfACy9CBruGfyiQAAAABJRU5ErkJggg==',
+  DRAFT: 'iVBORw0KGgoAAAANSUhEUgAAANIAAAAkCAYAAAD8UmRGAAABDklEQVR42u3cQQ6CMBRFUdbj5lyOy9WBMxIl9L+2VA/JHWlM8/UYQGTbvmy3++Mp6d12ZjMwqYjKgKQiJoORipgMRApgMgwJJGk+JIOQApgMQQJJAkkCadenrfr8o9fp/fr7x0et52hrfX5q3a3r/7X5gAQSSFeClP4gVj+4q68n/fjq72/qi6z3vEACCaQVII3elVptPSCBBBJIIM2GdPZgcXVI1YPw1MmAUZBmnTwACSSQQLJrZ9cus+tm1w4kkEBy+hukvvOc/YM4SCCB9A+QRl2SkzqInXWJSm9IV7tEyOlvkEACyd8oJP9HkkCSQJLkTkKS+9pJIEkguf+3lEMEkxRCBJMUQgSV1IbnBcPErRyWLc5dAAAAAElFTkSuQmCC',
+  HR: 'iVBORw0KGgoAAAANSUhEUgAAANIAAAAkCAYAAAD8UmRGAAABCUlEQVR42u3cUarCMBBA0azG7bgY949+iJ/aJDNjQjiF+2WVMH0H0qKvtR/H7XF/SnrXRg4Dk4KoDEgKYjIYKYjJQKQETIYhgSSth2QQUgImQ5BAkkCSQFrc5+h9/erIXtfV54+up/r82fVnzT/7OoAEEkgg7Q9p9vNWr+f0823tQAIDJJBAAgkkkEACqeam/tvNa/VNbvV6/nV+NaTTHjKABBJIIMUvfNVj76qtTvT86NbW1g4kkEACqfrCZ2/tdoUUnUPv+6rnDBJIIIHk8fcpkHr/4EcfBsx+9chXhEACCSQ/o5BAkkCSQJLkPwlJRYhAkkCS9oEEk5SACCYpCRFMUhIiqKQ5PC+S5nE5XsBF8wAAAABJRU5ErkJggg==',
+  ACCOUNTS: 'iVBORw0KGgoAAAANSUhEUgAAANIAAAAkCAYAAAD8UmRGAAABJ0lEQVR42u3cSxKCMBBFUVbjdlyM+y8dOMZ8uhOCOam6IyLCa25VE5Hj+DEer+cbwJejZQgMCEolICAok2CAoEwCARJkEgZAJOB6kQQBJMgkBIBIAJGAbUU6G6vPr91PdH5p1B5/6fuz6zX6uHvPc3R9s/InEpGINFOkWRfiavOzCte6PUug3eqVNX9Ya0ckIhFpQZGiF9bsoKP7IxKRiEQkImWLVHtz9m8i1bZ8recze5GhVK/VFieuWhwiEpGIdAeRdm3tZrduoz9/db2y83WPRCQiEcnNK5Fi87N/Xmht0YlEJCLtINJujxT1bh+92HDXVjy6GBPNf5lHhIhEJCIB8H8kgEgAkQBvEgLgvXYAkYD7i0QmIEEiMgFJEpEJSJKIVECfPB939ySiPwJdrgAAAABJRU5ErkJggg==',
+  LOCK: 'iVBORw0KGgoAAAANSUhEUgAAANIAAAAkCAYAAAD8UmRGAAAAyElEQVR42u3cMQ5FQBSG0VkPe7ZVClFQGGN+IXFu8nUorneSFxGlnMw0jLOktdIyFiZ1orIgqROTxUidmCxECmCyDAkk6X1IFiEFMFmCBJIEkgSSdm1z97zj9B5/9TruHUgggQTS3yG1/tBTxwMEEkgggQTSs5DS5wskkEACCaQsJIBAAgkkkEDy1w4kgSSQPP72+BskkEACCaTaeEUIJIEkkCSQJJAkkCTVIfmSkBRABJIEkvQdSDBJAUQwSSFEMEkhRFBJ9/AssLSajwmSMF4AAAAASUVORK5CYII=',
+  PAYSLIPS: 'iVBORw0KGgoAAAANSUhEUgAAANIAAAAkCAYAAAD8UmRGAAABP0lEQVR42u3cUQ7CIAyA4Z3NC3kbr6sPPk9ZaaGaj+R/MJuElv0JNGzH8aHdb48ngDfHlSZhwKRUEgRMyiQxwKRMEgIkyCQZAJGA/SJJBJAgkyQARAKIBPy9SGdt9L6z/531c3Y92v/o+FfFGx3XN1bFOzpfV8cVjT9rvrLySiQiEalCpOiDHk1AVf9Z46++Pkt1vKueh1XxZ4+fSEQi0k6Rsu+/+ptIe+Id7YdIRCISkepEyt7cj24KZ/uvKh5EJyq7yNA13uxiRpZIVcUYIhGJSCtF6l4M6L5027206xZP1lJqV/7blb+JRCQi/ZBIs5tjIhGJSEQi0i6Rokc8uh0R6rb0qz4i1EWkVcWPqmJGdJ6IRCQiVYoEwPtIAJEAIgG+JATAd+0AIgE/LhKZgASJyAQkSUQmIEkiUgExeV4AcQ5At4APUwAAAABJRU5ErkJggg=='
+};
+// ---------------------------------------------------------------- pure: selection
+function runPayroll_nextPeriod_(period) {
+  var p = parsePeriod(period);
+  return p.month === 12 ? (p.year + 1) + '-01' : p.year + '-' + pad2_(p.month + 1);
+}
+/** Pure. Month dropdown list: every period of PAYROLL_PERIOD_CATEGORY (>= minPeriod, ascending) plus the month after the latest (minPeriod when none). */
+function runPayroll_periodOptions(ppcRows, minPeriod) {
+  var seen = {}, list = [];
+  (ppcRows || []).forEach(function (r) {
+    var p = normalizePeriod(r.PAYROLL_MONTH);
+    if (p && p >= minPeriod && !seen[p]) { seen[p] = true; list.push(p); }
+  });
+  list.sort();
+  list.push(list.length ? runPayroll_nextPeriod_(list[list.length - 1]) : minPeriod);
+  return list;
+}
+/** Pure. Category dropdown labels: ALL, then the DISPLAY_NAME of each active category (the code when it has none). */
+function runPayroll_categoryOptions(entries) {
+  return [RUNP_ALL].concat((entries || []).map(function (e) { return e.displayName || e.code; }));
+}
+/**
+ * Pure. The month cell and category cell -> {period, populations:[codes], categoryLabel}. Category = ALL, a DISPLAY_NAME or a
+ * category code (case-insensitive). Throws a plain-language Error for a blank / invalid month or an unknown category.
+ */
+function runPayroll_resolveSelection(monthCell, categoryCell, entries, minPeriod) {
+  var period = normalizePeriod(monthCell);
+  if (!period) throw new Error('Pick a Month in B2 (format YYYY-MM)');
+  if (minPeriod && period < minPeriod) throw new Error('Month ' + period + ' is earlier than ' + minPeriod);
+  var cat = String(categoryCell == null ? '' : categoryCell).trim();
+  if (!cat) throw new Error('Pick a Category in B3 (ALL or one category)');
+  var active = entries || [];
+  if (cat.toUpperCase() === RUNP_ALL) {
+    return { period: period, populations: active.map(function (e) { return e.code; }), categoryLabel: RUNP_ALL };
+  }
+  var hit = null;
+  active.forEach(function (e) {
+    if (!hit && (e.code.toUpperCase() === cat.toUpperCase() || String(e.displayName || '').toUpperCase() === cat.toUpperCase())) hit = e;
+  });
+  if (!hit) throw new Error('Unknown category "' + cat + '" in B3');
+  return { period: period, populations: [hit.code], categoryLabel: hit.displayName || hit.code };
+}
+// ---------------------------------------------------------------- pure: live checklist
+function runPayroll_str_(v) { return String(v == null ? '' : v).trim(); }
+function runPayroll_money_(n) {
+  var x = Math.round(Number(n) * 100) / 100;
+  if (!isFinite(x)) return '';
+  var neg = x < 0, s = Math.abs(x).toFixed(2).replace(/\.00$/, '');
+  var parts = s.split('.');
+  parts[0] = parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return (neg ? '-' : '') + parts.join('.');
+}
+function runPayroll_cell_(text, level) { return { text: text, level: level }; }
+var RUNP_STATUS_TEXT = { PENDING: 'Not calculated', DRAFT: 'Draft - awaiting HR approval', HR_APPROVED: 'HR approved - awaiting Accounts',
+  ACCOUNTS_APPROVED: 'Accounts approved - ready to lock', LOCKED: 'LOCKED' };
+/**
+ * Pure. Builds the checklist for one period from plain data (no sheet access).
+ * inp: {period, populations:[codes], labels:{code:name}, ppcRows, attendanceRows, feedRows, salaryPlans:{code:{employees, approved,
+ * pending, missing}|null}, statutory:{keys, approved, pending}|null, categoryApproved:{code:bool}, readinessRows, reconRows,
+ * lockedCounts:{code:n}, payslipRows}.
+ * Returns {period, header:[titles], rows:[{population, label, cells:[{key, text, level}]}]}; level = ok | warn | bad | none.
+ */
+function runPayroll_buildStatus(inp) {
+  var period = inp.period;
+  var rows = [];
+  (inp.populations || []).forEach(function (pop) {
+    var cells = [];
+    var add = function (key, text, level) { var c = runPayroll_cell_(text, level); c.key = key; cells.push(c); };
+    var ppc = null;
+    (inp.ppcRows || []).forEach(function (r) {
+      if (normalizePeriod(r.PAYROLL_MONTH) === period && runPayroll_str_(r.PAYROLL_CATEGORY) === pop) ppc = r;
+    });
+    var label = (inp.labels && inp.labels[pop]) || pop;
+    add('POPULATION', label, 'none');
+    add('PREPARED', ppc ? 'Yes' : 'No - press Prepare month', ppc ? 'ok' : 'bad');
+    var wd = ppc ? Number(String(ppc.WORKING_DAYS == null ? '' : ppc.WORKING_DAYS).replace(/,/g, '')) : NaN;
+    if (!ppc) add('WORKING_DAYS', '-', 'none');
+    else if (runPayroll_str_(ppc.WORKING_DAYS) === '' || isNaN(wd) || !(wd > 0)) add('WORKING_DAYS', 'Not set', 'bad');
+    else if (wd > daysInMonth(period)) add('WORKING_DAYS', wd + ' (more than days in month)', 'bad');
+    else add('WORKING_DAYS', String(wd), 'ok');
+    var att = 0, attOk = 0;
+    (inp.attendanceRows || []).forEach(function (r) {
+      if (normalizePeriod(r.PAYROLL_MONTH) !== period || runPayroll_str_(r.PAYROLL_CATEGORY) !== pop) return;
+      att++;
+      if (runPayroll_str_(r.APPROVAL_STATUS).toUpperCase() === 'APPROVED') attOk++;
+    });
+    add('ATTENDANCE', att + ' rows / ' + attOk + ' approved', att === 0 ? 'bad' : (attOk < att ? 'warn' : 'ok'));
+    var feeds = 0;
+    var feedList = typeof FEED_LIST === 'undefined' ? [] : FEED_LIST;
+    feedList.forEach(function (f) {
+      (inp.feedRows || []).forEach(function (r) {
+        if (normalizePeriod(r.PERIOD) === period && runPayroll_str_(r.FEED) === f && runPayroll_str_(r.STATUS).toUpperCase() === 'COMPLETE') feeds++;
+      });
+    });
+    add('FEEDS', feeds + '/' + feedList.length, feeds === feedList.length ? 'ok' : (feeds === 0 ? 'bad' : 'warn'));
+    var sp = inp.salaryPlans ? inp.salaryPlans[pop] : null;
+    if (!sp) add('SALARY', 'unknown', 'none');
+    else if (!sp.employees) add('SALARY', 'no employees', 'warn');
+    else if (sp.pending || sp.missing) {
+      add('SALARY', sp.approved + '/' + sp.employees + ' (' + (sp.pending ? sp.pending + ' pending' : '') + (sp.pending && sp.missing ? ', ' : '') +
+        (sp.missing ? sp.missing + ' missing' : '') + ')', 'bad');
+    } else add('SALARY', sp.approved + '/' + sp.employees, 'ok');
+    var st = inp.statutory;
+    if (!st) add('STATUTORY', 'unknown', 'none');
+    else add('STATUTORY', st.approved + '/' + st.keys + (st.pending ? ' (' + st.pending + ' pending)' : ''), st.pending ? 'bad' : 'ok');
+    var catOk = inp.categoryApproved ? inp.categoryApproved[pop] : undefined;
+    add('CATEGORY', catOk === undefined ? 'unknown' : (catOk ? 'Approved' : 'NOT approved'), catOk === undefined ? 'none' : (catOk ? 'ok' : 'bad'));
+    var blocked = 0, hold = 0, warn = 0, rdy = 0;
+    (inp.readinessRows || []).forEach(function (r) {
+      if (normalizePeriod(r.PERIOD) !== period || runPayroll_str_(r.POPULATION) !== pop) return;
+      var s = runPayroll_str_(r.STATUS).toUpperCase();
+      if (s === 'BLOCKED') blocked++; else if (s === 'HOLD') hold++; else if (s === 'WARN') warn++; else rdy++;
+    });
+    if (!blocked && !hold && !warn && !rdy) add('READINESS', 'Not run', 'none');
+    else if (blocked) add('READINESS', 'BLOCKED ' + blocked + (hold ? ' / HOLD ' + hold : '') + (warn ? ' / WARN ' + warn : ''), 'bad');
+    else if (hold || warn) add('READINESS', (hold ? 'HOLD ' + hold : '') + (hold && warn ? ' / ' : '') + (warn ? 'WARN ' + warn : ''), 'warn');
+    else add('READINESS', 'READY', 'ok');
+    var recon = null;
+    (inp.reconRows || []).forEach(function (r) {
+      if (normalizePeriod(r.PERIOD) === period && runPayroll_str_(r.POPULATION) === pop) recon = r;
+    });
+    add('HEADCOUNT', recon ? String(recon.HEADCOUNT) : '-', recon ? 'ok' : 'none');
+    add('GROSS', recon ? runPayroll_money_(recon.TOTAL_GROSS) : '-', recon ? 'ok' : 'none');
+    add('NET', recon ? runPayroll_money_(recon.TOTAL_NET) : '-', recon ? 'ok' : 'none');
+    var status = ppc ? runPayroll_str_(ppc.STATUS).toUpperCase() : '';
+    var stLevel = status === 'LOCKED' ? 'ok' : (status === 'PENDING' || !status ? 'none' : 'warn');
+    add('APPROVAL', status ? (RUNP_STATUS_TEXT[status] || status) : '-', stLevel);
+    var locked = (inp.lockedCounts && inp.lockedCounts[pop]) || 0, gen = 0;
+    (inp.payslipRows || []).forEach(function (r) {
+      if (normalizePeriod(r.PERIOD) === period && runPayroll_str_(r.POPULATION) === pop && runPayroll_str_(r.STATUS).toUpperCase() === 'GENERATED') gen++;
+    });
+    if (status !== 'LOCKED') add('PAYSLIPS', '-', 'none');
+    else add('PAYSLIPS', gen + ' / ' + locked, gen >= locked && locked > 0 ? 'ok' : 'warn');
+    rows.push({ population: pop, label: label, cells: cells });
+  });
+  return { period: period, header: RUNP_STATUS_COLUMNS.map(function (c) { return c.title; }), rows: rows };
+}
+// ---------------------------------------------------------------- pure: running an action
+/**
+ * Pure. Turns whatever an existing function returned into {outcome: OK | REFUSED, text}. {ok:false, reason} (approvals, lock)
+ * is REFUSED; a thrown error is handled by runPayroll_runAction (ERROR).
+ */
+function runPayroll_describeResult(v) {
+  if (v === null || v === undefined) return { outcome: 'OK', text: 'done' };
+  if (typeof v === 'string') return { outcome: /^Not yet available/.test(v) ? 'REFUSED' : 'OK', text: v };
+  if (v.ok === false) {
+    return { outcome: 'REFUSED', text: 'REFUSED: ' + (v.reason || 'not allowed') + (v.status ? ' (status ' + v.status + ')' : '') };
+  }
+  if (v.populations && v.populations.length && v.populations[0] && v.populations[0].headcount !== undefined) {
+    var s = v.populations[0];
+    var r = v.readiness ? '; readiness blocked ' + v.readiness.blocked + ', hold ' + v.readiness.hold + ', warn ' + v.readiness.warn : '';
+    var skip = v.skippedLocked && v.skippedLocked.length ? '; skipped LOCKED: ' + v.skippedLocked.join(', ') : '';
+    return { outcome: 'OK', text: 'draft: headcount ' + s.headcount + ', payable ' + s.payable + ', held ' + (s.held || []).length + ', net ' +
+      runPayroll_money_(s.totalNet) + r + skip };
+  }
+  if (v.skippedLocked && v.skippedLocked.length && !(v.populations && v.populations.length)) {
+    return { outcome: 'REFUSED', text: 'skipped - already LOCKED' };
+  }
+  if (typeof v.blocked === 'number' && typeof v.ready === 'number') {
+    return { outcome: 'OK', text: 'readiness: blocked ' + v.blocked + ', hold ' + v.hold + ', warn ' + v.warn + ', ready ' + v.ready };
+  }
+  var j = JSON.stringify(v);
+  return { outcome: 'OK', text: (v.ok === true ? 'OK ' : '') + (j.length > 220 ? j.slice(0, 217) + '...' : j) };
+}
+/**
+ * Pure. Runs one action for the selected populations. call(actionId, period, population) invokes the existing function.
+ * A period-level action (Prepare month) runs once. Each population is attempted even when an earlier one failed.
+ * Returns {action, period, results:[{population, outcome, text}]}.
+ */
+function runPayroll_runAction(action, period, populations, call) {
+  var results = [];
+  var one = function (pop, label) {
+    try {
+      var d = runPayroll_describeResult(call(action.id, period, pop));
+      results.push({ population: label, outcome: d.outcome, text: d.text });
+    } catch (e) {
+      results.push({ population: label, outcome: 'ERROR', text: String(e && e.message ? e.message : e) });
+    }
+  };
+  if (action.periodLevel) one('', 'All categories');
+  else (populations || []).forEach(function (pop) { one(pop, pop); });
+  return { action: action.title, period: period, results: results };
+}
+/** Pure. Plain-text summary for the alert. */
+function runPayroll_resultText(res) {
+  return res.action + ' for ' + res.period + ':\n' + res.results.map(function (r) { return r.population + ': ' + r.outcome + ' - ' + r.text; }).join('\n');
+}
+function runPayroll_action_(id) {
+  for (var i = 0; i < RUNP_ACTIONS.length; i++) if (RUNP_ACTIONS[i].id === id) return RUNP_ACTIONS[i];
+  throw new Error('Unknown RUN_PAYROLL action ' + id);
+}
+/** The existing functions each button calls (all role checks, locks and audits live inside them). */
+function runPayroll_call_(actionId, period, pop) {
+  if (actionId === 'PREPARE') return prepareMonth(period);
+  if (actionId === 'READINESS') return checkReadiness(period, pop);
+  if (actionId === 'DRAFT') return calculateDraft(period, pop);
+  if (actionId === 'HR') return hrApprove(period, pop);
+  if (actionId === 'ACCOUNTS') return accountsApprove(period, pop);
+  if (actionId === 'LOCK') return lockPeriod(period, pop);
+  if (actionId === 'PAYSLIPS') return generatePayslips(period, pop);
+  throw new Error('Unknown RUN_PAYROLL action ' + actionId);
+}
+// ---------------------------------------------------------------- sheet: read
+function runPayroll_sheet_() {
+  var sh = getSheet(TABS.RUN_PAYROLL);
+  if (!sh) throw new Error('RUN_PAYROLL tab not found - run HR OS > Setup > Run setup');
+  return sh;
+}
+function runPayroll_optional_(name) { return getSheet(name) ? readObjects(name) : []; }
+function runPayroll_periods_() { return runPayroll_periodOptions(runPayroll_optional_(TABS.PAYROLL_PERIOD_CATEGORY), getMinPeriod()); }
+function runPayroll_readSelection_(sheet) {
+  return runPayroll_resolveSelection(sheet.getRange(RUNP_MONTH_CELL).getValue(), sheet.getRange(RUNP_CATEGORY_CELL).getValue(),
+    categoryList(), getMinPeriod());
+}
+function runPayroll_readStatusInput_(period, populations) {
+  var labels = {}, catOk = {}, plans = {}, locked = {};
+  categoryList().forEach(function (e) { labels[e.code] = e.displayName || e.code; catOk[e.code] = !!e.approvedBy || !e.fromSheet; });
+  populations.forEach(function (pop) {
+    try {
+      var p = planSalaryStructureApproval(period, pop);
+      plans[pop] = { employees: p.employees, approved: p.alreadyApproved, pending: p.toStamp.length, missing: p.withoutRow.length };
+    } catch (e) { plans[pop] = null; }
+  });
+  var statutory = null;
+  try {
+    var sp = planStatutoryApproval(period);
+    statutory = { keys: sp.keys, approved: sp.alreadyApproved, pending: sp.toStamp.length };
+  } catch (e2) { statutory = null; }
+  runPayroll_optional_(TABS.PAYROLL_LOCKED).forEach(function (r) {
+    if (normalizePeriod(r.PERIOD) === period) { var k = runPayroll_str_(r.POPULATION); locked[k] = (locked[k] || 0) + 1; }
+  });
+  return { period: period, populations: populations, labels: labels, ppcRows: runPayroll_optional_(TABS.PAYROLL_PERIOD_CATEGORY),
+    attendanceRows: runPayroll_optional_(TABS.INPUT_ATTENDANCE), feedRows: runPayroll_optional_(TABS.FEED_STATUS), salaryPlans: plans,
+    statutory: statutory, categoryApproved: catOk, readinessRows: runPayroll_optional_(TABS.PAYROLL_READINESS),
+    reconRows: runPayroll_optional_(TABS.PAYROLL_RECON), lockedCounts: locked, payslipRows: runPayroll_optional_(TABS.PAYSLIP_REGISTER) };
+}
+// ---------------------------------------------------------------- sheet: write
+/** Formatting is cosmetic: a missing / failing formatting call never stops the content from being written. */
+function runPayroll_try_(fn) { try { fn(); } catch (e) { /* cosmetic only */ } }
+function runPayroll_setList_(sheet, a1, list) {
+  var rule = SpreadsheetApp.newDataValidation().requireValueInList(list, true).setAllowInvalid(false).build();
+  sheet.getRange(a1).setDataValidation(rule);
+}
+/** Rewrites both dropdowns (the month list grows after Prepare month); keeps the person's choices, defaults only when blank / no longer valid. */
+function runPayroll_writeDropdowns_(sheet) {
+  var periods = runPayroll_periods_();
+  var cats = runPayroll_categoryOptions(categoryList());
+  runPayroll_setList_(sheet, RUNP_MONTH_CELL, periods);
+  runPayroll_setList_(sheet, RUNP_CATEGORY_CELL, cats);
+  var m = sheet.getRange(RUNP_MONTH_CELL), c = sheet.getRange(RUNP_CATEGORY_CELL);
+  var mv = normalizePeriod(m.getValue());
+  if (!mv || periods.indexOf(mv) < 0) m.setValue(periods[periods.length - 1]);
+  else if (m.getValue() !== mv) m.setValue(mv);
+  var cv = runPayroll_str_(c.getValue());
+  if (!cv || cats.map(function (x) { return x.toUpperCase(); }).indexOf(cv.toUpperCase()) < 0) c.setValue(RUNP_ALL);
+}
+function runPayroll_writeStatus_(sheet, status) {
+  var ncol = RUNP_STATUS_COLUMNS.length;
+  var blankVals = [], blankBg = [];
+  for (var i = 0; i < RUNP_MAX_POPULATIONS; i++) {
+    var br = [], bb = [];
+    for (var j = 0; j < ncol; j++) { br.push(''); bb.push('#ffffff'); }
+    blankVals.push(br); blankBg.push(bb);
+  }
+  var body = sheet.getRange(RUNP_STATUS_FIRST_ROW, 1, RUNP_MAX_POPULATIONS, ncol);
+  body.setValues(blankVals);
+  runPayroll_try_(function () { body.setBackgrounds(blankBg); });
+  sheet.getRange(RUNP_STATUS_TITLE_ROW, 1, 1, 1).setValue('Checklist for ' + status.period);
+  sheet.getRange(RUNP_STATUS_HEADER_ROW, 1, 1, ncol).setValues([status.header]);
+  var rows = status.rows.slice(0, RUNP_MAX_POPULATIONS);
+  if (!rows.length) return;
+  var vals = rows.map(function (r) { return r.cells.map(function (c) { return c.text; }); });
+  var bgs = rows.map(function (r) { return r.cells.map(function (c) { return RUNP_LEVEL_COLORS[c.level] || '#ffffff'; }); });
+  var target = sheet.getRange(RUNP_STATUS_FIRST_ROW, 1, rows.length, ncol);
+  target.setValues(vals);
+  runPayroll_try_(function () { target.setBackgrounds(bgs); });
+}
+function runPayroll_writeRefreshed_(sheet) {
+  sheet.getRange(RUNP_REFRESHED_ROW, 1, 1, 2).setValues([['Last refresh', nowIso_() + ' by ' + (approval_userEmail_() || 'unknown')]]);
+}
+function runPayroll_writeResult_(sheet, res) {
+  var rows = res.results.slice(0, RUNP_MAX_POPULATIONS);
+  var blank = [];
+  for (var i = 0; i < RUNP_MAX_POPULATIONS; i++) blank.push(['', '', '']);
+  var body = sheet.getRange(RUNP_RESULT_FIRST_ROW, 1, RUNP_MAX_POPULATIONS, 3);
+  body.setValues(blank);
+  runPayroll_try_(function () { body.setBackground('#ffffff'); });
+  sheet.getRange(RUNP_RESULT_TITLE_ROW, 1, 1, 2).setValues([['Last action', res.action + ' for ' + res.period + ' at ' + nowIso_() + ' by ' + (approval_userEmail_() || 'unknown')]]);
+  if (!rows.length) return;
+  var target = sheet.getRange(RUNP_RESULT_FIRST_ROW, 1, rows.length, 3);
+  target.setValues(rows.map(function (r) { return [r.population, r.outcome, r.text]; }));
+  runPayroll_try_(function () {
+    target.setBackgrounds(rows.map(function (r) { var c = RUNP_OUTCOME_COLORS[r.outcome] || '#ffffff'; return [c, c, '#ffffff']; }));
+  });
+}
+/** Re-reads the selection and rewrites the dropdowns, the checklist and the refresh stamp. Returns the status. */
+function runPayroll_refresh_(sheet) {
+  runPayroll_writeDropdowns_(sheet);
+  var sel = runPayroll_readSelection_(sheet);
+  var status = runPayroll_buildStatus(runPayroll_readStatusInput_(sel.period, sel.populations));
+  runPayroll_writeStatus_(sheet, status);
+  runPayroll_writeRefreshed_(sheet);
+  return status;
+}
+// ---------------------------------------------------------------- sheet: layout (setup)
+function runPayroll_insertButtons_(sheet) {
+  var existing = sheet.getImages();
+  for (var i = 0; i < existing.length; i++) existing[i].remove();
+  var placed = 0;
+  RUNP_ACTIONS.forEach(function (a, idx) {
+    var blob = Utilities.newBlob(Utilities.base64Decode(RUNP_BUTTON_PNG[a.id]), 'image/png', 'RUN_PAYROLL_' + a.id + '.png');
+    var img = sheet.insertImage(blob, (idx % 4) + 1, RUNP_BUTTON_ROWS[Math.floor(idx / 4)], 4, 2);
+    img.assignScript(a.handler);
+    placed++;
+  });
+  return placed;
+}
+function runPayroll_layout_(sheet) {
+  sheet.getRange(1, 1, 1, 1).setValue('RUN PAYROLL');
+  sheet.getRange(2, 1, 1, 1).setValue('Month');
+  sheet.getRange(2, 3, 1, 1).setValue('Pick a month (months in PAYROLL_PERIOD_CATEGORY plus the next month)');
+  sheet.getRange(3, 1, 1, 1).setValue('Category');
+  sheet.getRange(3, 3, 1, 1).setValue('ALL = every category in order; one failing category never stops the others');
+  sheet.getRange(5, 1, 1, 1).setValue('Buttons (each runs the same function as HR OS > Payroll for the selected month and category; approvals and locks keep their role checks)');
+  sheet.getRange(RUNP_RESULT_HEADER_ROW, 1, 1, 3).setValues([['Category', 'Outcome', 'Result']]);
+  sheet.getRange(RUNP_STATUS_TITLE_ROW, 1, 1, 1).setValue('Checklist');
+  sheet.getRange(RUNP_STATUS_HEADER_ROW, 1, 1, RUNP_STATUS_COLUMNS.length).setValues([RUNP_STATUS_COLUMNS.map(function (c) { return c.title; })]);
+  runPayroll_try_(function () {
+    sheet.getRange(1, 1).setFontWeight('bold').setFontSize(14);
+    sheet.getRange('A2:A3').setFontWeight('bold');
+    sheet.getRange('B2:B3').setBackground('#fff2cc').setFontWeight('bold');
+    sheet.getRange(RUNP_RESULT_TITLE_ROW, 1).setFontWeight('bold');
+    sheet.getRange(RUNP_RESULT_HEADER_ROW, 1, 1, 3).setFontWeight('bold').setBackground('#d9d9d9');
+    sheet.getRange(RUNP_STATUS_TITLE_ROW, 1).setFontWeight('bold');
+    sheet.getRange(RUNP_STATUS_HEADER_ROW, 1, 1, RUNP_STATUS_COLUMNS.length).setFontWeight('bold').setBackground('#d9d9d9').setWrap(true);
+    sheet.getRange(RUNP_STATUS_FIRST_ROW, 1, RUNP_MAX_POPULATIONS, RUNP_STATUS_COLUMNS.length).setWrap(true).setVerticalAlignment('top');
+    RUNP_BUTTON_ROWS.forEach(function (r) { sheet.setRowHeight(r, 40); });
+    for (var c = 1; c <= 4; c++) sheet.setColumnWidth(c, 220);
+    for (var k = 5; k <= RUNP_STATUS_COLUMNS.length; k++) sheet.setColumnWidth(k, 130);
+    sheet.setFrozenRows(0);
+  });
+}
+/** Protected like the other system tabs (HR / owner / Accounts + whoever runs setup edit), except the Month and Category cells. */
+function runPayroll_protect_(sheet, ctl) {
+  var emails = HROS_PROTECT_SYSTEM_TABS.map(function (k) { return String(ctl[k] == null ? '' : ctl[k]).trim(); }).filter(function (e) { return e; });
+  var existing = sheet.getProtections(SpreadsheetApp.ProtectionType.SHEET);
+  var prot = existing.length ? existing[0] : protectSheet(sheet, TABS.RUN_PAYROLL + ' (HR OS: control tab, only Month and Category are editable)', emails);
+  runPayroll_try_(function () { prot.setUnprotectedRanges([sheet.getRange(RUNP_MONTH_CELL), sheet.getRange(RUNP_CATEGORY_CELL)]); });
+  return !existing.length;
+}
+/** Idempotent: creates / refreshes the tab, dropdowns, buttons, checklist and protection. Returns a log fragment for hrosSetup. */
+function runPayroll_setup_(ctl) {
+  var existed = !!getSheet(TABS.RUN_PAYROLL);
+  var sheet = ensureSheet(TABS.RUN_PAYROLL);
+  var out = { created: !existed, buttons: 0, protectedNow: false, notes: [] };
+  runPayroll_layout_(sheet);
+  runPayroll_writeDropdowns_(sheet);
+  try { runPayroll_refresh_(sheet); } catch (e) { out.notes.push('RUN_PAYROLL checklist: ' + String(e && e.message ? e.message : e)); }
+  try { out.buttons = runPayroll_insertButtons_(sheet); } catch (e2) { out.notes.push('RUN_PAYROLL buttons not added (use the HR OS > Payroll menu): ' + String(e2 && e2.message ? e2.message : e2)); }
+  try { out.protectedNow = runPayroll_protect_(sheet, ctl); } catch (e3) { out.notes.push('RUN_PAYROLL protection: ' + String(e3 && e3.message ? e3.message : e3)); }
+  return out;
+}
+// ---------------------------------------------------------------- button handlers (assigned to the images; run as the person who clicks)
+function runPayroll_press_(actionId) {
+  var action = runPayroll_action_(actionId);
+  try {
+    var sheet = runPayroll_sheet_();
+    if (actionId === 'REFRESH') {
+      runPayroll_refresh_(sheet);
+      SpreadsheetApp.getActiveSpreadsheet().toast('Status refreshed', 'RUN_PAYROLL', 3);
+      return;
+    }
+    var sel = runPayroll_readSelection_(sheet);
+    if (!sel.populations.length) throw new Error('No active category to run');
+    var scope = action.periodLevel ? 'all categories' : sel.populations.join(', ');
+    if (action.confirm && !confirm_(action.title, action.title + ' for ' + sel.period + ' - ' + scope + '?\nThe usual role checks and locks still apply to you.')) return;
+    var res = runPayroll_runAction(action, sel.period, sel.populations, runPayroll_call_);
+    // the action has already run: a failure to show it on the tab (e.g. the clicker is not an editor of the protected tab) must not look like a refusal
+    try { runPayroll_writeResult_(sheet, res); } catch (eWrite) { res.results.push({ population: 'RUN_PAYROLL tab', outcome: 'ERROR', text: 'result not written: ' + String(eWrite && eWrite.message ? eWrite.message : eWrite) }); }
+    try { runPayroll_refresh_(sheet); } catch (eRefresh) { res.results.push({ population: 'Checklist', outcome: 'ERROR', text: 'refresh failed: ' + String(eRefresh && eRefresh.message ? eRefresh.message : eRefresh) }); }
+    alert_(action.title, runPayroll_resultText(res));
+  } catch (e) {
+    alert_(action.title + ' - refused', e && e.message ? e.message : e);
+  }
+}
+function runPayrollBtnRefresh() { runPayroll_press_('REFRESH'); }
+function runPayrollBtnPrepare() { runPayroll_press_('PREPARE'); }
+function runPayrollBtnReadiness() { runPayroll_press_('READINESS'); }
+function runPayrollBtnDraft() { runPayroll_press_('DRAFT'); }
+function runPayrollBtnHrApprove() { runPayroll_press_('HR'); }
+function runPayrollBtnAccountsApprove() { runPayroll_press_('ACCOUNTS'); }
+function runPayrollBtnLock() { runPayroll_press_('LOCK'); }
+function runPayrollBtnPayslips() { runPayroll_press_('PAYSLIPS'); }
+/** HR OS > Payroll > Open RUN_PAYROLL: activates the tab and refreshes its checklist. */
+function menuOpenRunPayroll() {
+  run_('Open RUN_PAYROLL', function () {
+    var sheet = runPayroll_sheet_();
+    SpreadsheetApp.getActiveSpreadsheet().setActiveSheet(sheet);
+    runPayroll_refresh_(sheet);
+    return null;
+  });
+}
+// ===== 65_MonthlyAutoPrep.gs =====
+
+/**
+ * 65_MonthlyAutoPrep.gs - unattended monthly data prep + draft calculation.
  *
  * Runs the mechanical, non-approval steps for the month that just ended: prepares the period, rolls the already
  * -collected daily attendance into the monthly register, and syncs OT / canteen / efficiency / leave from their
- * sources. Then checks readiness and e-mails/Telegrams HR + the owner a plain summary.
+ * sources. Then checks readiness, calculates a draft for every population that isn't already HR/Accounts-approved
+ * or locked, e-mails the draft (as a CSV) to HR + the owner, and sends a plain-text summary.
  *
- * It NEVER approves attendance, never calculates a draft, never HR/Accounts-approves, never locks a population.
- * Those stay a human action from the HR OS menu once someone has looked at the numbers - this file only removes
- * the clicking that has no judgement call in it (Month > Prepare month / Generate monthly attendance / the four
- * Sync... items), matching Setup > Install triggers / Install reminder triggers already in this project.
+ * It NEVER approves attendance, never HR/Accounts-approves, never locks a population, and never recalculates a
+ * population that is already HR_APPROVED/ACCOUNTS_APPROVED (that would silently reset the approval - see
+ * calculateDraft's own doc comment). Those stay a human action (from the HR OS menu, or the RUN_PAYROLL button
+ * panel) once someone has looked at the numbers - this file only removes the clicking that has no judgement call
+ * in it, matching Setup > Install triggers / Install reminder triggers already in this project.
  */
 var MONTHLY_AUTOPREP_HANDLER = 'monthlyAutoPrepRun';
-var MONTHLY_AUTOPREP_DAY = 2;   // day of month the trigger fires on (the month just ended needs a couple of days
+var MONTHLY_AUTOPREP_CALC_HANDLER = 'monthlyAutoPrepCalcRun';
+var MONTHLY_AUTOPREP_DAY = 3;   // day of month the trigger fires on (the month just ended needs a couple of days
                                  // for the last daily-attendance submissions and OT/canteen/efficiency form answers)
-var MONTHLY_AUTOPREP_HOUR = 6;  // hour, in HROS_TZ, the trigger fires at
+var MONTHLY_AUTOPREP_HOUR = 6;  // hour the PREP trigger fires at (steps 1-7: prepare, attendance, syncs, readiness)
+var MONTHLY_AUTOPREP_CALC_HOUR = 7; // hour the CALC trigger fires at (step 8: calculate draft + email)
 
 /** Pure: the period (YYYY-MM) auto-prep targets when run on date `now` - the calendar month before it. */
 function autoPrepTargetPeriod_(now) {
@@ -10153,12 +10263,14 @@ function autoPrep_step_(label, fn) {
 }
 
 /**
- * The scheduled entry point (also runnable by hand: HR OS > Setup > Run monthly auto-prep now). Prepares the
- * month, generates attendance from the daily data, syncs the OT/canteen/efficiency/leave feeds, checks readiness,
- * and sends one summary message to HR + the owner. Approves and locks nothing.
+ * Phase-1 trigger entry point (Day 3, 6am): prepares the period, rolls attendance, syncs all feeds, checks
+ * readiness. Does NOT calculate the draft - that runs 1 hour later in monthlyAutoPrepCalcRun to stay within
+ * Apps Script's 6-minute execution limit. Approves and locks nothing, ever.
  */
 function monthlyAutoPrepRun() {
   var period = autoPrepTargetPeriod_(new Date());
+  autoPrep_ensureWorkingDays_(period); // fill blanks before any step runs
+  SpreadsheetApp.flush();              // commit working-days write so CHECK_READINESS reads the new value
   var steps = [];
   steps.push(autoPrep_step_('PREPARE_MONTH', function () { return prepareMonth(period); }));
   steps.push(autoPrep_step_('GENERATE_ATTENDANCE', function () { return generateMonthlyAttendance(period); }));
@@ -10172,24 +10284,126 @@ function monthlyAutoPrepRun() {
   audit('AUTOPREP_RUN', period, '', { ok: steps.filter(function (s) { return s.ok; }).length,
     failed: steps.filter(function (s) { return !s.ok; }).length });
 
-  var text = autoPrep_summaryText_(period, steps, readinessStep);
+  var text = autoPrep_summaryText_(period, steps, readinessStep, null);
+  var sheetUrl = SpreadsheetApp.getActiveSpreadsheet().getUrl();
+  text = text + '\n\nDraft calculation will follow in ~1 hour. Open HR OS sheet to review: ' + sheetUrl;
   var hr = notifyEmailList(getControl('HR_APPROVER_EMAIL', ''));
   var owner = notifyEmailList(getOwnerApproverEmail());
   var to = [];
   hr.concat(owner).forEach(function (e) { if (to.indexOf(e) < 0) to.push(e); });
-  notify_(to, 'HR OS: ' + period + ' monthly prep done - review before Calculate draft', text);
+  notify_(to, 'HR OS: ' + period + ' monthly prep done - draft calculation running next', text);
 
   return { period: period, steps: steps };
 }
 
+/**
+ * Phase-2 trigger entry point (Day 3, 7am): calculates the payroll draft for all safe populations and e-mails
+ * the draft CSV to HR + owner. Runs 1 hour after monthlyAutoPrepRun to stay within Apps Script's execution limit.
+ */
+function monthlyAutoPrepCalcRun() {
+  var period = autoPrepTargetPeriod_(new Date());
+  autoPrep_ensureWorkingDays_(period); // safety net: fill any blanks PREPARE_MONTH may have created
+  SpreadsheetApp.flush();
+  var calcStep = autoPrep_step_('CALCULATE_DRAFT', function () { return autoPrep_calculateSafePopulations_(period); });
+  var attStep = autoPrep_step_('GENERATE_ATT_SUMMARY', function () { return autoPrep_generateAttSummary_(period); });
+  // CHECK_READINESS already ran in Phase 1 (monthlyAutoPrepRun); skipping here to stay within the 6-minute limit.
+
+  audit('AUTOPREP_CALC_RUN', period, '', { calcOk: calcStep.ok, attSummaryOk: attStep.ok });
+
+  var text = autoPrep_summaryText_(period, [attStep], null, calcStep);
+  var sheetUrl = SpreadsheetApp.getActiveSpreadsheet().getUrl();
+  text = text + '\n\nOpen HR OS sheet to review: ' + sheetUrl;
+  var hr = notifyEmailList(getControl('HR_APPROVER_EMAIL', ''));
+  var owner = notifyEmailList(getOwnerApproverEmail());
+  var to = [];
+  hr.concat(owner).forEach(function (e) { if (to.indexOf(e) < 0) to.push(e); });
+  notify_(to, 'HR OS: ' + period + ' payroll DRAFT calculated - review before HR approve', text);
+  if (calcStep.ok && calcStep.result.calculated.length) autoPrep_emailDraftCsv_(period, to);
+
+  return { period: period, calcStep: calcStep, attStep: attStep };
+}
+
+/**
+ * Calculates a draft for every population that is PENDING/DRAFT/blank for `period` (never for one already
+ * HR_APPROVED, ACCOUNTS_APPROVED, or LOCKED - calculateDraft would silently reset an existing approval, which an
+ * unattended run must never do). Returns { calculated: [pop...], skipped: [{pop, status}...] }.
+ */
+function autoPrep_calculateSafePopulations_(period) {
+  var rows = readObjects(TABS.PAYROLL_PERIOD_CATEGORY).filter(function (r) { return normalizePeriod(r.PAYROLL_MONTH) === period; });
+  var statusOf = {};
+  rows.forEach(function (r) { statusOf[String(r.PAYROLL_CATEGORY).trim()] = String(r.STATUS || '').trim().toUpperCase(); });
+  var unsafe = [PERIOD_STATUS.HR_APPROVED, PERIOD_STATUS.ACCOUNTS_APPROVED, PERIOD_STATUS.LOCKED];
+  var calculated = [], skipped = [];
+  populationList().forEach(function (pop) {
+    var st = statusOf[pop] || '';
+    if (st === LEGACY_WORKING_DAYS_APPROVED) st = PERIOD_STATUS.PENDING;
+    if (unsafe.indexOf(st) >= 0) { skipped.push({ pop: pop, status: st || 'NONE' }); return; }
+    calculateDraft(period, pop);
+    calculated.push(pop);
+  });
+  return { calculated: calculated, skipped: skipped };
+}
+
+function autoPrep_ensureWorkingDays_(period) {
+  var dates = {};
+  readObjects(TABS.ATTENDANCE_DAILY).forEach(function (r) {
+    var d = toIsoDate(r.DATE);
+    if (d.slice(0, 7) === period) dates[d] = true;
+  });
+  var defaultWd = Object.keys(dates).length;
+  if (!defaultWd) return 0; // no attendance data entered yet
+  var updates = [];
+  readObjects(TABS.PAYROLL_PERIOD_CATEGORY).forEach(function (r) {
+    if (normalizePeriod(r.PAYROLL_MONTH) !== period) return;
+    var wd = Number(r.WORKING_DAYS);
+    if (wd > 0) return;
+    updates.push({ row: r._row, values: { WORKING_DAYS: defaultWd } });
+  });
+  if (updates.length) updateRows(TABS.PAYROLL_PERIOD_CATEGORY, updates);
+  return updates.length;
+}
+
+/** Builds a CSV of every PAYROLL_DRAFT row for `period` and e-mails it to `to`, clearly marked as a draft. */
+function autoPrep_emailDraftCsv_(period, to) {
+  var rows = readObjects(TABS.PAYROLL_DRAFT).filter(function (r) { return normalizePeriod(r.PERIOD) === period; });
+  var csv = [OUTPUT_COLUMNS.join(',')].concat(rows.map(function (r) {
+    return OUTPUT_COLUMNS.map(function (c) { return autoPrep_csvCell_(r[c]); }).join(',');
+  })).join('\n');
+  var blob = Utilities.newBlob(csv, 'text/csv', 'Payroll_Draft_' + period + '.csv');
+  var draftSheet = getSheet(TABS.PAYROLL_DRAFT);
+  var sheetUrl = SpreadsheetApp.getActiveSpreadsheet().getUrl() +
+    (draftSheet ? '#gid=' + draftSheet.getSheetId() : '');
+  notify_requireEmailQuota_();
+  MailApp.sendEmail({ to: to.join(','), subject: 'HR OS: ' + period + ' payroll DRAFT calculated - ' +
+    'review before HR approve', name: 'Varsha Forgings HR OS', attachments: [blob],
+    body: 'Attached is the calculated DRAFT for ' + period + ' (' + rows.length + ' row(s)).\n\n' +
+      'Review in the HR OS sheet (PAYROLL_DRAFT tab): ' + sheetUrl + '\n\n' +
+      'THIS IS A DRAFT, NOT A FINAL PAYROLL. Nothing has been HR-approved, Accounts-approved, or locked. ' +
+      'Review the numbers, make corrections if needed, then from the HR OS menu: HR approve -> Accounts approve -> Lock period.' });
+  audit('AUTOPREP_DRAFT_EMAILED', period, '', { to: to, rows: rows.length });
+}
+
+function autoPrep_csvCell_(v) {
+  var s = v == null ? '' : String(v);
+  return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+/** Fail-closed: skip the quota check only when the quota function is unavailable (older Apps Script shim in tests). */
+function notify_requireEmailQuota_() {
+  if (typeof MailApp === 'undefined' || !MailApp.getRemainingDailyQuota) return;
+  if (MailApp.getRemainingDailyQuota() < 1) throw new Error('No e-mail quota left today - draft CSV not sent');
+}
+
 /** Pure: builds the plain-text status message sent after a run. */
-function autoPrep_summaryText_(period, steps, readinessStep) {
+function autoPrep_summaryText_(period, steps, readinessStep, calcStep) {
   var lines = ['Monthly auto-prep for ' + period + ':'];
   steps.forEach(function (s) {
-    if (s === readinessStep) return; // reported separately below, with its own breakdown
+    if (s === readinessStep || s === calcStep) return; // reported separately below, with their own breakdown
     lines.push((s.ok ? 'OK  ' : 'FAIL') + ' ' + s.step + (s.ok ? '' : ': ' + s.error));
   });
-  if (readinessStep.ok) {
+  if (!readinessStep) {
+    lines.push('READINESS: ran in Phase 1 (prep phase) - see earlier notification');
+  } else if (readinessStep.ok) {
     var r = readinessStep.result;
     lines.push('READINESS: ' + r.ready + ' ready, ' + r.warn + ' warn, ' + r.hold + ' hold, ' + r.blocked + ' blocked');
     Object.keys(r.byPopulation || {}).forEach(function (pop) {
@@ -10199,32 +10413,52 @@ function autoPrep_summaryText_(period, steps, readinessStep) {
   } else {
     lines.push('READINESS: could not run - ' + readinessStep.error);
   }
-  lines.push('Nothing was approved, calculated, or locked. Still needed from the HR OS menu: Approve attendance, ' +
-    'Mark feed complete (per feed), Check readiness, Calculate draft, HR approve, Accounts approve, Lock period.');
+  if (calcStep.ok) {
+    var c = calcStep.result;
+    lines.push('CALCULATE_DRAFT: calculated ' + (c.calculated.length ? c.calculated.join(', ') : 'none'));
+    if (c.skipped.length) {
+      lines.push('  skipped (already past draft, left untouched): ' +
+        c.skipped.map(function (s) { return s.pop + ' (' + s.status + ')'; }).join(', '));
+    }
+  } else {
+    lines.push('CALCULATE_DRAFT: could not run - ' + calcStep.error);
+  }
+  lines.push('Nothing was approved or locked. Still needed from the HR OS menu: Approve attendance, ' +
+    'Mark feed complete (per feed), Check readiness (after any fix), HR approve, Accounts approve, Lock period.');
   return lines.join('\n');
 }
 
 // ---------------------------------------------------------------- install / remove (owner only, explicit menu action)
 
-/** Installs the monthly time-driven trigger. Owner only, matching installReminderTriggers. Idempotent. */
+/** Installs both monthly triggers (prep at 6am, calc at 7am). Owner only. Idempotent. */
 function installMonthlyAutoPrepTrigger() {
   notify_requireOwner_();
-  var already = ScriptApp.getProjectTriggers().some(function (t) { return t.getHandlerFunction() === MONTHLY_AUTOPREP_HANDLER; });
-  if (already) return { created: false, message: 'Already installed.' };
-  ScriptApp.newTrigger(MONTHLY_AUTOPREP_HANDLER).timeBased().onMonthDay(MONTHLY_AUTOPREP_DAY)
-    .atHour(MONTHLY_AUTOPREP_HOUR).inTimezone(HROS_TZ).create();
-  var res = { created: true, day: MONTHLY_AUTOPREP_DAY, hour: MONTHLY_AUTOPREP_HOUR, timezone: HROS_TZ };
+  var existing = ScriptApp.getProjectTriggers().map(function (t) { return t.getHandlerFunction(); });
+  var createdPrep = false, createdCalc = false;
+  if (existing.indexOf(MONTHLY_AUTOPREP_HANDLER) < 0) {
+    ScriptApp.newTrigger(MONTHLY_AUTOPREP_HANDLER).timeBased().onMonthDay(MONTHLY_AUTOPREP_DAY)
+      .atHour(MONTHLY_AUTOPREP_HOUR).inTimezone(HROS_TZ).create();
+    createdPrep = true;
+  }
+  if (existing.indexOf(MONTHLY_AUTOPREP_CALC_HANDLER) < 0) {
+    ScriptApp.newTrigger(MONTHLY_AUTOPREP_CALC_HANDLER).timeBased().onMonthDay(MONTHLY_AUTOPREP_DAY)
+      .atHour(MONTHLY_AUTOPREP_CALC_HOUR).inTimezone(HROS_TZ).create();
+    createdCalc = true;
+  }
+  var res = { createdPrep: createdPrep, createdCalc: createdCalc,
+    day: MONTHLY_AUTOPREP_DAY, prepHour: MONTHLY_AUTOPREP_HOUR, calcHour: MONTHLY_AUTOPREP_CALC_HOUR, timezone: HROS_TZ };
   audit('AUTOPREP_TRIGGER_INSTALL', '', '', res);
   return res;
 }
 
 function removeMonthlyAutoPrepTrigger() {
   notify_requireOwner_();
-  var removed = false;
+  var removed = 0;
   ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() !== MONTHLY_AUTOPREP_HANDLER) return;
+    var h = t.getHandlerFunction();
+    if (h !== MONTHLY_AUTOPREP_HANDLER && h !== MONTHLY_AUTOPREP_CALC_HANDLER) return;
     ScriptApp.deleteTrigger(t);
-    removed = true;
+    removed++;
   });
   audit('AUTOPREP_TRIGGER_REMOVE', '', '', { removed: removed });
   return { removed: removed };
@@ -10233,6 +10467,71 @@ function removeMonthlyAutoPrepTrigger() {
 function menuInstallMonthlyAutoPrep() { run_('Install monthly auto-prep trigger', installMonthlyAutoPrepTrigger); }
 function menuRemoveMonthlyAutoPrep() { run_('Remove monthly auto-prep trigger', removeMonthlyAutoPrepTrigger); }
 function menuRunMonthlyAutoPrepNow() { run_('Run monthly auto-prep now', monthlyAutoPrepRun); }
+function menuRunMonthlyAutoPrepCalcNow() { run_('Run monthly auto-prep: calculate draft now', monthlyAutoPrepCalcRun); }
+
+// ---------------------------------------------------------------- ATT_SUMMARY generation
+
+/**
+ * Creates (or clears) the "{period} ATT_SUMMARY" tab and writes one row per employee showing attendance code
+ * counts deduced from ATTENDANCE_DAILY. Duplicate form submissions are resolved by taking the last code per
+ * (EMP_ID, DATE) pair (last row in sheet order wins, matching the HR form-override policy).
+ * Returns { employees: N, tab: tabName } or { employees: 0 } when no data exists yet.
+ */
+function autoPrep_generateAttSummary_(period) {
+  var HEADER = ['EMP_ID', 'SITE', 'PRESENT(P)', 'HALF_DAY(HD)', 'PAID_HOLIDAY(PH)',
+                'ABSENT(A)', 'WEEKLY_OFF(WO)', 'OT', 'OTHER', 'TOTAL_DATES'];
+
+  // Last code per (EMP_ID, DATE) wins
+  var last = {};
+  readObjects(TABS.ATTENDANCE_DAILY).forEach(function (r) {
+    var date = toIsoDate(r.DATE).slice(0, 10);
+    if (!date || date.slice(0, 7) !== period) return;
+    var empId = String(r.EMP_ID || '').trim();
+    if (!empId) return;
+    last[empId + '|' + date] = {
+      empId: empId,
+      site: String(r.SITE || '').trim(),
+      code: String(r.CODE || '').trim().toUpperCase()
+    };
+  });
+
+  // Aggregate per employee
+  var empMap = {};
+  Object.keys(last).forEach(function (key) {
+    var v = last[key];
+    if (!empMap[v.empId]) empMap[v.empId] = { site: v.site, counts: {}, total: 0 };
+    var e = empMap[v.empId];
+    e.counts[v.code] = (e.counts[v.code] || 0) + 1;
+    e.total++;
+  });
+
+  var empIds = Object.keys(empMap).sort();
+  if (!empIds.length) return { employees: 0 };
+
+  var rows = [HEADER];
+  empIds.forEach(function (id) {
+    var e = empMap[id];
+    var c = e.counts;
+    var known = (c['P'] || 0) + (c['HD'] || 0) + (c['PH'] || 0) + (c['A'] || 0) + (c['WO'] || 0) + (c['OT'] || 0);
+    rows.push([id, e.site, c['P'] || 0, c['HD'] || 0, c['PH'] || 0,
+               c['A'] || 0, c['WO'] || 0, c['OT'] || 0, e.total - known, e.total]);
+  });
+
+  var tabName = period + ' ATT_SUMMARY';
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName(tabName);
+  if (!sheet) {
+    sheet = ss.insertSheet(tabName);
+    sheet.setTabColor('#00bcd4');
+  } else {
+    sheet.clearContents();
+  }
+  sheet.getRange(1, 1, rows.length, HEADER.length).setValues(rows);
+  sheet.getRange(1, 1, 1, HEADER.length).setFontWeight('bold');
+  SpreadsheetApp.flush();
+
+  return { employees: rows.length - 1, tab: tabName };
+}
 
 // ===== 90_Menu.gs =====
 /**
@@ -10250,7 +10549,8 @@ function onOpen() {
       .addSeparator()
       .addItem('Install monthly auto-prep trigger', 'menuInstallMonthlyAutoPrep')
       .addItem('Remove monthly auto-prep trigger', 'menuRemoveMonthlyAutoPrep')
-      .addItem('Run monthly auto-prep now', 'menuRunMonthlyAutoPrepNow'))
+      .addItem('Run monthly auto-prep now (prep only)', 'menuRunMonthlyAutoPrepNow')
+      .addItem('Run monthly auto-prep: calculate draft now', 'menuRunMonthlyAutoPrepCalcNow'))
     .addItem('About HR OS', 'menuAbout')
     .addSubMenu(ui.createMenu('Employees')
       .addItem('Add or update employee', 'menuEmployeeDialog')
@@ -10277,6 +10577,8 @@ function onOpen() {
       .addItem('Generate society carry-forward...', 'menuSocietyCarryforward')
       .addItem('Mark feed complete...', 'menuMarkFeed'))
     .addSubMenu(ui.createMenu('Payroll')
+      .addItem('Open RUN_PAYROLL', 'menuOpenRunPayroll')
+      .addSeparator()
       .addItem('Approve salary structure (HR)...', 'menuApproveSalary')
       .addItem('Approve statutory config (Accounts)...', 'menuApproveStatutory')
       .addItem('Approve category config (owner)...', 'menuApproveCategory')
@@ -10285,6 +10587,7 @@ function onOpen() {
       .addItem('Calculate draft', 'menuCalculateDraft')
       .addItem('HR approve (population)', 'menuHrApprove')
       .addItem('Accounts approve (population)', 'menuAccountsApprove')
+      .addItem('Approve payroll (single-step + optional lock)', 'menuApprovePayrollSingleStep')
       .addItem('Lock period (population)', 'menuLock')
       .addItem('Reopen (owner only, before lock)', 'menuReopen')
       .addSeparator()
@@ -10297,7 +10600,9 @@ function onOpen() {
       .addItem('Queue emails', 'menuQueueEmails')
       .addItem('Send queued emails', 'menuSendEmails')
       .addSeparator()
-      .addItem('Send test payslip to me...', 'menuTestPayslip'))
+      .addItem('Send test payslip to me...', 'menuTestPayslip')
+      .addSeparator()
+      .addItem('Create consultant & Pune payslip templates', 'menuCreatePayslipTemplates'))
     .addSubMenu(ui.createMenu('Alerts')
       .addItem('Payroll status...', 'menuPayrollStatus')
       .addSeparator()
@@ -10309,22 +10614,18 @@ function onOpen() {
       .addItem('Remove reminder triggers', 'menuRemoveReminderTriggers'))
     .addToUi();
 }
-
 function alert_(title, msg) { SpreadsheetApp.getUi().alert(title, String(msg), SpreadsheetApp.getUi().ButtonSet.OK); }
-
 function ask_(title, prompt) {
   var ui = SpreadsheetApp.getUi();
   var r = ui.prompt(title, prompt, ui.ButtonSet.OK_CANCEL);
   return r.getSelectedButton() === ui.Button.OK ? String(r.getResponseText()).trim() : null;
 }
-
 function askPeriod_(title) {
   var p = ask_(title, 'PERIOD (YYYY-MM), minimum ' + HROS_MIN_PERIOD_FLOOR);
   if (p === null) return null;
   guardPeriod_(p);
   return p;
 }
-
 function askPopulation_(title) {
   var p = ask_(title, 'Population: ' + populationList().join(' / '));
   if (p === null) return null;
@@ -10332,7 +10633,6 @@ function askPopulation_(title) {
   if (!isKnownPopulation(p)) throw new Error('Unknown population "' + p + '"');
   return p;
 }
-
 /** Run fn, show JSON result or error. */
 function run_(title, fn) {
   try {
@@ -10343,14 +10643,12 @@ function run_(title, fn) {
     alert_(title + ' - refused', e && e.message ? e.message : e);
   }
 }
-
 /** Call a later-stage global function if it exists; else tell the user which stage delivers it. */
 function callStage_(fnName, stage, args) {
   var g = (typeof globalThis !== 'undefined') ? globalThis : this;
   if (typeof g[fnName] !== 'function') return 'Not yet available (Stage ' + stage + ')';
   return g[fnName].apply(null, args || []);
 }
-
 function menuSetup() { run_('Setup', hrosSetup); }
 function menuCreateForms() { run_('Create attendance forms', createAttendanceForms); }
 function menuRefreshRosters() { run_('Refresh form rosters', refreshAttendanceFormRosters); }
@@ -10369,7 +10667,6 @@ function menuCheckFormDuplicateColumns() {
     }).join('\n');
   });
 }
-
 function menuPrepareMonth() { run_('Prepare month', function () { var p = askPeriod_('Prepare month'); return p && prepareMonth(p); }); }
 function menuPrepareAttendance() { run_('Prepare monthly attendance', function () { var p = askPeriod_('Prepare monthly attendance'); return p && prepareMonthlyAttendance(p); }); }
 function menuGenerateAttendance() { run_('Generate monthly attendance', function () { var p = askPeriod_('Generate monthly attendance'); return p && generateMonthlyAttendance(p); }); }
@@ -10387,7 +10684,6 @@ function menuMarkFeed() {
     return markFeedComplete(p, f);
   });
 }
-
 function menuOpenRegister() { run_('Monthly attendance register', registerOpenDialog); }
 function menuSyncLeave() { run_('Sync leave', function () { var p = askPeriod_('Sync leave'); return p && syncLeaveFromSource(p); }); }
 function menuBuildComparison() { run_('Daily vs register comparison', function () { var p = askPeriod_('Daily vs register comparison'); return p && buildAttendanceComparison(p); }); }
@@ -10429,7 +10725,6 @@ function menuAdvanceImportOpening() {
     return advanceImportOpeningBalances(parsed.rows, {});
   });
 }
-
 function menuCheckReadiness() { run_('Check readiness', function () { var p = askPeriod_('Check readiness'); return p && callStage_('checkReadiness', 4, [p]); }); }
 function menuCalculateDraft() { run_('Calculate draft', function () { var p = askPeriod_('Calculate draft'); return p && callStage_('calculateDraft', 5, [p]); }); }
 function popAction_(title, fnName, stage) {
@@ -10443,6 +10738,16 @@ function menuHrApprove() { popAction_('HR approve', 'hrApprove', 6); }
 function menuAccountsApprove() { popAction_('Accounts approve', 'accountsApprove', 6); }
 function menuLock() { popAction_('Lock period', 'lockPeriod', 7); }
 function menuReopen() { popAction_('Reopen', 'reopenPeriod', 6); }
+/** Owner single-step approval with an optional immediate lock: Period -> Population -> Confirm Lock (Y/N). */
+function menuApprovePayrollSingleStep() {
+  run_('Approve payroll (single-step)', function () {
+    var p = askPeriod_('Approve payroll (single-step)'); if (!p) return null;
+    var pop = askPopulation_('Approve payroll (single-step)'); if (!pop) return null;
+    var lockNow = confirm_('Approve payroll (single-step)',
+      'Approve ' + p + ' x ' + pop + ' in one step (HR + Accounts)?\n\nConfirm lock: YES = approve and lock immediately, NO = approve only (no lock).');
+    return approvePayrollSingleStep(p, pop, lockNow);
+  });
+}
 /** Shows the counts, asks for a YES, then stamps (the runner check happens inside the approve function). */
 function confirm_(title, text) {
   var ui = SpreadsheetApp.getUi();
@@ -10529,8 +10834,8 @@ function menuTestPayslip() {
     return callStage_('payslipTestSend', 8, [id || 'VFL1001', p || '']);
   });
 }
+function menuCreatePayslipTemplates() { run_('Create consultant & Pune payslip templates', createPayslipTemplates); }
 function menuSendEmails() { lockAction_('Send queued emails', 'sendQueuedEmails'); }
-
 // ---- Alerts: status, Telegram, reminder triggers (61_Notify.gs, 62_Reminders.gs)
 /** Blank period = the previous calendar month (the month being paid). Shows the same digest the month-end e-mail carries. */
 function menuPayrollStatus() {
@@ -10554,14 +10859,12 @@ function menuTelegramRefreshChats() { run_('Telegram: refresh chats', telegramRe
 function menuTelegramTest() { run_('Telegram: send test message', telegramSendTestToMe); }
 function menuInstallReminderTriggers() { run_('Install reminder triggers', installReminderTriggers); }
 function menuRemoveReminderTriggers() { run_('Remove reminder triggers', removeReminderTriggers); }
-
 // ===== 99_Audit.gs =====
 /**
  * 99_Audit.gs - append-only audit trail into AUDIT_LOG using its existing header
  * (Timestamp, Module, Status, User, Message). Unknown headers get JSON in the last column.
  */
 var AUDIT_MODULE = 'HROS';
-
 /** Pure: map an audit entry onto a header list. Returns array aligned with headers. */
 function buildAuditRow(headers, entry) {
   var known = {
@@ -10583,14 +10886,12 @@ function buildAuditRow(headers, entry) {
   }
   return row;
 }
-
 function auditUser_() {
   var u = '';
   try { u = Session.getActiveUser().getEmail(); } catch (e) { /* ignore */ }
   if (!u) { try { u = Session.getEffectiveUser().getEmail(); } catch (e2) { /* ignore */ } }
   return u || 'unknown';
 }
-
 function audit(action, period, population, detail) {
   var sheet = ensureSheet(TABS.AUDIT_LOG);
   var headers = getHeaders(sheet);
